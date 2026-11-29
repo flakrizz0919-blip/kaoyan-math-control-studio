@@ -204,6 +204,11 @@ export interface EvaluationOptions {
   variant?: number
   preset?: string
   samples?: number
+  extendParameterDomain?: boolean
+  width?: number
+  visibleX?: Range
+  yBounds?: Range
+  gesture?: boolean
   domain?: Range
   /** Resolution per dimension of surfaces and contours. */
   gridSize?: number

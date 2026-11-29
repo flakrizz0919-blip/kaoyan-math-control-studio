@@ -5,6 +5,7 @@ import {
   describingFunction,
   frequencyResponse,
   nyquistCriterion,
+  nyquistCurve,
   polyEval,
   polynomialRoots,
   rootLocus,
@@ -139,4 +140,41 @@ it('distinguishes finite, unbounded and unstable tracking errors across types 0â
   }
   const unstable = evaluateItem(item, { type: 2, Tz: 0 })
   expect(unstable.kind === 'control' && unstable.steadyErrors?.errors[0].status).toBe('unstable')
+})
+
+it('resolves the analytical resonance crest and its reciprocal notch on the default grid', () => {
+  const wn = 3.217
+  const zeta = 0.05
+  const numerator = [wn ** 2]
+  const denominator = [1, 2 * zeta * wn, wn ** 2]
+  const peak = -20 * Math.log10(2 * zeta * Math.sqrt(1 - zeta ** 2))
+  for (const notch of [false, true]) {
+    const tf = notch ? { num: denominator, den: numerator } : { num: numerator, den: denominator }
+    const points = bode(tf)
+    expect(points.length).toBeGreaterThan(601)
+    expect(points.filter(p => Math.abs(p.omega / wn - 1) < 0.05).length).toBeGreaterThan(12)
+    const measured = Math.max(...points.map(p => (notch ? -1 : 1) * p.magnitudeDb!))
+    expect(Math.abs(measured - peak)).toBeLessThan(0.15)
+  }
+})
+
+it('samples the critical root-locus gains and their neighborhoods on the default grid', () => {
+  const locus = rootLocus({ num: [1], den: [1, 6, 8, 0] }, 60)
+  expect(locus.gains.length).toBeGreaterThanOrEqual(361)
+  for (const { gain } of [...locus.crossings, ...locus.breakaways]) {
+    if (gain <= 0 || gain >= 60) continue
+    const i = locus.gains.indexOf(gain)
+    expect(i).toBeGreaterThan(0)
+    expect(gain - locus.gains[i - 1]).toBeLessThan(0.005)
+    expect(locus.gains[i + 1] - gain).toBeLessThan(0.005)
+  }
+  expect(timeResponse({ num: [1], den: [1, 1] }, 'step').segments[0]).toHaveLength(401)
+})
+
+it('splits both Nyquist branches at an imaginary-axis pole between grid points', () => {
+  const curve = nyquistCurve({ num: [1], den: [1, 0, 9] }, 0.1, 100, 41)
+  expect(curve.positiveSegments).toHaveLength(2)
+  expect(curve.negativeSegments).toHaveLength(2)
+  expect(curve.positiveSegments[0].at(-1)!.omega).toBeLessThan(3)
+  expect(curve.positiveSegments[1][0].omega).toBeGreaterThan(3)
 })

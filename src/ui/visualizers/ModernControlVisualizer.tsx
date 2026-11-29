@@ -333,7 +333,7 @@ export function ModernControlVisualizer({
     const contourSeries: Series[] = [
       {
         label: '状态轨线 x(t)',
-        segments: [view.trajectory.filter((p) => Math.hypot(p.x[0], p.x[1]) < 6).map((p) => ({ x: p.x[0], y: p.x[1], t: p.t }))],
+        segments: [view.trajectory.map((p) => ({ x: p.x[0], y: p.x[1], t: p.t }))],
       },
       ...view.contours
         .filter((c) => c.segments.length > 0)
@@ -356,7 +356,10 @@ export function ModernControlVisualizer({
                 {view.positiveDefinite ? 'P 正定 · 渐近稳定' : 'P 非正定 / 无唯一解'}
               </span>
             </div>
-            <CartesianCanvas animateKey={animateKey} flow={contourSeries[0].segments} series={contourSeries} xLabel="x₁" yLabel="x₂" aspectEqual theme={theme} />
+            <CartesianCanvas animateKey={animateKey} flow={contourSeries[0].segments} series={contourSeries} framingSeries={[
+              { ...contourSeries[0], segments: contourSeries[0].segments.map(segment => segment.filter(p => Math.hypot(p.x, p.y) < 6)) },
+              ...contourSeries.slice(1),
+            ]} xLabel="x₁" yLabel="x₂" aspectEqual theme={theme} />
           </div>
           <div className="quad-cell">
             <div className="quad-cell-header">

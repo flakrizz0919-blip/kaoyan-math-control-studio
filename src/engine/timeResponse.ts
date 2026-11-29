@@ -1,5 +1,5 @@
 import type { Distribution, Point, StateSpace, TransferFunction } from '../types'
-import { dot, matVec, matrix, normInf } from './linearAlgebra'
+import { dot, matrix, normInf } from './linearAlgebra'
 import { cabs, polynomialRoots, polyTrim, polyMul } from './complex'
 import { linspace } from './mathEval'
 
@@ -45,6 +45,16 @@ export function canonicalRealization(tf: TransferFunction): StateSpace {
     D: p[0],
   }
 }
+function integrationStep(A: StateSpace['A']) {
+  let rate = normInf(A)
+  if (A.length === 2) {
+    const [[a, b], [c, d]] = A
+    const halfTrace = (a + d) / 2
+    const disc = ((a - d) / 2) ** 2 + b * c
+    rate = disc < 0 ? Math.hypot(halfTrace, Math.sqrt(-disc)) : Math.abs(halfTrace) + Math.sqrt(disc)
+  }
+  return Math.min(0.025, 0.12 / Math.max(1, rate))
+}
 type Input = 'step' | 'impulse' | ((t: number) => number)
 export interface StateSample {
   t: number
@@ -71,11 +81,23 @@ export function simulateLti(
     throw new RangeError('State dimension mismatch')
   if (input === 'impulse') x = x.map((v, i) => v + B[i])
   const u = typeof input === 'function' ? input : () => Number(input === 'step')
-  const f = (t: number, v: number[]) => matVec(A, v).map((w, i) => w + B[i] * u(t))
-  const add = (v: number[], k: number[], h: number) => v.map((w, i) => w + h * k[i])
-  const times = linspace(0, end, options.samples ?? 201),
+  const k1 = new Array<number>(x.length), k2 = new Array<number>(x.length)
+  const k3 = new Array<number>(x.length), k4 = new Array<number>(x.length)
+  const stage = new Array<number>(x.length)
+  function derivative(at: number, state: number[], out: number[]) {
+    const value = u(at)
+    for (let i = 0; i < A.length; i++) {
+      let v = B[i] * value
+      for (let j = 0; j < state.length; j++) v += A[i][j] * state[j]
+      out[i] = v
+    }
+  }
+  function advanceStage(slope: number[], h: number) {
+    for (let i = 0; i < x.length; i++) stage[i] = x[i] + h * slope[i]
+  }
+  const times = linspace(0, end, options.samples ?? 401),
     samples: StateSample[] = []
-  const maxStep = options.maxStep ?? Math.min(0.025, 0.2 / Math.max(1, normInf(A)))
+  const maxStep = options.maxStep ?? integrationStep(A)
   for (let i = 0; i < times.length; i++) {
     const t = times[i]
     samples.push({ t, state: [...x], output: dot(C, x) + D * u(t) })
@@ -85,17 +107,20 @@ export function simulateLti(
       h = dt / steps
     for (let j = 0; j < steps; j++) {
       const now = t + j * h
-      const k1 = f(now, x),
-        k2 = f(now + h / 2, add(x, k1, h / 2)),
-        k3 = f(now + h / 2, add(x, k2, h / 2)),
-        k4 = f(now + h, add(x, k3, h))
-      x = x.map((w, k) => w + (h * (k1[k] + 2 * k2[k] + 2 * k3[k] + k4[k])) / 6)
+      derivative(now, x, k1)
+      advanceStage(k1, h / 2)
+      derivative(now + h / 2, stage, k2)
+      advanceStage(k2, h / 2)
+      derivative(now + h / 2, stage, k3)
+      advanceStage(k3, h)
+      derivative(now + h, stage, k4)
+      for (let k = 0; k < x.length; k++) x[k] += h * (k1[k] + 2 * k2[k] + 2 * k3[k] + k4[k]) / 6
     }
   }
   const distributions: Distribution[] = input === 'impulse' && D ? [{ time: 0, weight: D, order: 0 }] : []
   return { samples, distributions }
 }
-export function timeResponse(tf: TransferFunction, input: 'step' | 'impulse', end = 8, samples = 201) {
+export function timeResponse(tf: TransferFunction, input: 'step' | 'impulse', end = 8, samples = 401) {
   validateTF(tf)
   const den = input === 'step' ? polyMul(tf.den, [1, 0]) : tf.den
   const { quotient, remainder } = dividePolynomials(tf.num, den),
@@ -114,7 +139,7 @@ export function timeResponse(tf: TransferFunction, input: 'step' | 'impulse', en
       : []
   const after: Point[] =
     delay < end
-      ? simulateLti(sys, { input: 'impulse', end: end - delay, samples, maxStep: 0.18 / speed }).samples.map(
+      ? simulateLti(sys, { input: 'impulse', end: end - delay, samples, maxStep: Math.min(0.025, 0.12 / speed) }).samples.map(
           (s) => ({ x: s.t + delay, y: s.output }),
         )
       : delay === end

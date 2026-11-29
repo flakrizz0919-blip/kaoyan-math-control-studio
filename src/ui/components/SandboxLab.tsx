@@ -7,7 +7,7 @@ import {
 } from '../../engine'
 import { transformationLab } from '../../engine/algebraLab'
 import { viewportSampleCount } from '../../engine/curveDomain'
-import { useViewportSampling } from '../useViewportSampling'
+import { useViewportSampling, type PlotWindow } from '../useViewportSampling'
 import { useActiveIndicator } from '../useActiveIndicator'
 import type { SwitchSubview } from '../useNavigationMotion'
 import { CartesianCanvas } from '../visualizers/CartesianCanvas'
@@ -39,7 +39,8 @@ function FunctionLab({ theme }: { theme: Theme }) {
   const [derivative, setDerivative] = useState(false)
   const domain = useMemo<Range>(() => [numeric(xMin), numeric(xMax)], [xMin, xMax])
   const plotKey = xMin + ':' + xMax
-  const { sampledDomain, onVisibleXRangeChange } = useViewportSampling(plotKey, domain, -120)
+  const limits = useMemo(() => ({ min: Math.min(-1e9, domain[0]), max: Math.max(1e9, domain[1]) }), [domain])
+  const { sampledDomain, sampleWindow, onVisibleXRangeChange } = useViewportSampling(plotKey, domain, limits)
 
   const result = useMemo(() => {
     try {
@@ -51,17 +52,29 @@ function FunctionLab({ theme }: { theme: Theme }) {
       if (g) functions.push({ label: 'g(x)', evaluate: g })
       if (derivative) {
         functions.push({ label: 'f′(x)', evaluate: (x: number) => {
-          const h = Math.max(1, Math.abs(x)) * 1e-5
           const center = f(x)
-          const left = (center - f(x - h)) / h
-          const right = (f(x + h) - center) / h
-          return Math.abs(left - right) <= 0.001 * (1 + Math.abs(left) + Math.abs(right))
-            ? (left + right) / 2 : NaN
+          if (!Number.isFinite(center)) return NaN
+          let h = Math.max(1e-5, 256 * Number.EPSILON * Math.abs(x))
+          let previous = NaN
+          for (let attempt = 0; attempt < 18; attempt++, h /= 4) {
+            if (x - h === x || x + h === x) break
+            const left = (center - f(x - h)) / (x - (x - h))
+            const right = (f(x + h) - center) / ((x + h) - x)
+            const slope = (left + right) / 2
+            if (Number.isFinite(slope)) {
+              const tolerance = 1e-4 * (1 + Math.abs(slope))
+              if (Math.abs(left - right) <= tolerance && Math.abs(previous - slope) <= tolerance) return slope
+              previous = slope
+            } else if (x && h > Math.abs(x)) {
+              h = Math.abs(x)
+            }
+          }
+          return NaN
         } })
       }
-      const sample = (range: Range): Series[] => {
-        const count = viewportSampleCount(range, domain, 401)
-        return functions.map(({ label, evaluate }) => ({ label, segments: sampleCartesian(evaluate, range, count) }))
+      const sample = (range: Range, window?: PlotWindow): Series[] => {
+        const count = viewportSampleCount(range, domain, 401, window?.width, window?.gesture)
+        return functions.map(({ label, evaluate }) => ({ label, segments: sampleCartesian(evaluate, range, count, [], window) }))
       }
       const series = sample(domain)
       const points = series.flatMap(line => line.segments.flat())
@@ -85,14 +98,9 @@ function FunctionLab({ theme }: { theme: Theme }) {
     }
   }, [fText, gText, domain, a, b, derivative])
   const series = useMemo(() => {
-    if (sampledDomain === domain || !result.sample) return result.series
-    const sampled = result.sample(sampledDomain)
-    // Keep an explicitly entered interval beyond the automatic ±120 limit reachable.
-    if (domain[0] < -120 || domain[1] > 120) {
-      sampled.forEach((line, i) => line.segments.push(...result.series[i].segments))
-    }
-    return sampled
-  }, [result, sampledDomain, domain])
+    if (!sampleWindow || !result.sample) return result.series
+    return result.sample(sampledDomain, sampleWindow)
+  }, [result, sampledDomain, sampleWindow])
 
   return (
     <div className="sandbox-layout">

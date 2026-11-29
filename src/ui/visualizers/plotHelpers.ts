@@ -89,8 +89,12 @@ export function niceStep(range: number, targetTicks = 7): number {
   return nice * pow
 }
 
-export function formatTick(v: number): string {
+export function formatTick(v: number, resolution?: number): string {
   if (v === 0) return '0'
+  if (resolution && Number.isFinite(resolution)) {
+    const digits = Math.min(15, Math.max(2, 2 + Math.floor(Math.log10(Math.abs(v))) - Math.floor(Math.log10(resolution))))
+    return Number(v.toPrecision(digits)).toString()
+  }
   if (Math.abs(v) >= 1e4 || Math.abs(v) < 1e-3) return v.toExponential(1)
   return Number(v.toPrecision(4)).toString()
 }
@@ -127,6 +131,8 @@ export function computeRobustBounds(
   const rawMaxY = ys[ys.length - 1]
   let minY = Math.abs(rawMinY) > clampY ? Math.max(-clampY, qLo) : rawMinY
   let maxY = Math.abs(rawMaxY) > clampY ? Math.min(clampY, qHi) : rawMaxY
+
+  if (minY > maxY) [minY, maxY] = [qLo, qHi]
 
   if (maxX - minX < minSpan) {
     const cx = (minX + maxX) / 2
@@ -307,7 +313,7 @@ export function drawGridAndAxes(
   for (const x of ticksX) {
     const px = tf.toPxX(x)
     if (px < pad.left - 2 || px > pad.left + plotW + 2) continue
-    const label = options.logX ? `10^${Number(x.toFixed(1))}` : formatTick(x)
+    const label = options.logX ? `10^${formatTick(x, stepX)}` : formatTick(x, stepX)
     ctx.fillText(label, px, pad.top + plotH + 6)
   }
   ctx.textAlign = 'right'
@@ -315,7 +321,7 @@ export function drawGridAndAxes(
   for (const y of ticksY) {
     const py = tf.toPxY(y)
     if (py < pad.top - 2 || py > pad.top + plotH + 2) continue
-    ctx.fillText(formatTick(y), pad.left - 7, py)
+    ctx.fillText(formatTick(y, stepY), pad.left - 7, py)
   }
 
   // Keep axis captions in their own margin, clear of the tick numerals.

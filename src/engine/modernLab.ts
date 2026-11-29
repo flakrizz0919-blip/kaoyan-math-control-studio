@@ -116,7 +116,7 @@ export function lyapunovLab(p: Parameters, options: EvaluationOptions, n: number
     P && derivative
       ? trajectory.map(({ t, x }) => ({ t, x, V: energy(P, x), dV: energy(derivative, x) }))
       : null
-  const grid = P ? surfaceGrid((x, y) => energy(P, [x, y]), [-3, 3], [-3, 3], options.gridSize ?? 35) : null
+  const grid = P ? surfaceGrid((x, y) => energy(P, [x, y]), [-3, 3], [-3, 3], options.gridSize ?? 81) : null
   return {
     kind: 'lyapunov' as const,
     A,

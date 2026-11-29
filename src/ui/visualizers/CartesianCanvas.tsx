@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import type { CurvePoint, Distribution, Point, Range, Series } from '../../types'
+import type { PlotWindow } from '../useViewportSampling'
 import { TrajectoryOverlay } from './TrajectoryOverlay'
 import {
   type CanvasColors,
@@ -62,7 +63,7 @@ interface CartesianCanvasProps {
   initialYRange?: Range
   framingSeries?: Series[]
   viewKey?: string
-  onVisibleXRangeChange?: (range: Range | null) => void
+  onVisibleXRangeChange?: (window: PlotWindow | null) => void
   theme?: 'dark' | 'light'
   underlay?: PlotUnderlay
   unitCircle?: boolean
@@ -97,7 +98,7 @@ export function CartesianCanvas({
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ width: 640, height: 380 })
-  const [viewOffset, setViewOffset] = useState<{ cx: number; cy: number; scale: number } | null>(null)
+  const [viewOffset, setViewOffset] = useState<{ cx: number; cy: number; scale: number; spanX: number; spanY: number } | null>(null)
   const [pointer, setPointer] = useState<(Point & { radius: number }) | null>(null)
   const pad = compact ? SMALL_PAD : FULL_PAD
   const [reveal, setReveal] = useState(1)
@@ -185,8 +186,8 @@ export function CartesianCanvas({
     const plotH = Math.max(20, size.height - pad.top - pad.bottom)
     let b = aspectEqual ? fitAspectBounds(baseBounds, plotW, plotH) : baseBounds
     if (viewOffset) {
-      const halfX = ((b.maxX - b.minX) / 2) / viewOffset.scale
-      const halfY = ((b.maxY - b.minY) / 2) / viewOffset.scale
+      const halfX = viewOffset.spanX / (2 * viewOffset.scale)
+      const halfY = viewOffset.spanY / (2 * viewOffset.scale)
       b = {
         minX: viewOffset.cx - halfX,
         maxX: viewOffset.cx + halfX,
@@ -197,10 +198,21 @@ export function CartesianCanvas({
     return b
   }, [baseBounds, aspectEqual, viewOffset, size, pad])
 
-  const resample = useEffectEvent((range: Range) => onVisibleXRangeChange?.(range))
-  useLayoutEffect(() => {
-    if (hasCamera) resample([activeBounds.minX, activeBounds.maxX])
-  }, [hasCamera, activeBounds.minX, activeBounds.maxX])
+  const resample = useEffectEvent((window: PlotWindow) => onVisibleXRangeChange?.(window))
+  const dynamic = !!onVisibleXRangeChange
+  useEffect(() => {
+    if (!dynamic) return
+    const window: PlotWindow = {
+      visibleX: [activeBounds.minX, activeBounds.maxX],
+      yBounds: [activeBounds.minY, activeBounds.maxY],
+      width: Math.max(20, Math.round(size.width - pad.left - pad.right)),
+      gesture: hasCamera,
+      extendParameterDomain: hasCamera,
+    }
+    const frame = requestAnimationFrame(() => resample(window))
+    const timer = hasCamera ? setTimeout(() => resample({ ...window, gesture: false }), 100) : undefined
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer) }
+  }, [dynamic, viewKey, hasCamera, activeBounds.minX, activeBounds.maxX, activeBounds.minY, activeBounds.maxY, size.width, pad])
 
   const tf = useMemo(() => createPlotTransform(activeBounds, size.width, size.height, pad), [activeBounds, size, pad])
   const primary = series.find(s => s.style !== 'points' && s.segments.length) ?? series[0]
@@ -208,11 +220,23 @@ export function CartesianCanvas({
     let best: { sample: CurvePoint; x: number; y: number } | null = null
     let distance = radius * radius
     for (const segment of primary?.segments ?? EMPTY) {
-      for (const sample of segment) {
-        const x = tf.toPxX(sample.x), y = tf.toPxY(sample.y)
+      for (let i = 0; i < segment.length; i++) {
+        const end = segment[i]
+        const start = i && primary.style !== 'points' ? segment[i - 1] : end
+        const ax = tf.toPxX(start.x), ay = tf.toPxY(start.y)
+        const dx = tf.toPxX(end.x) - ax, dy = tf.toPxY(end.y) - ay
+        const lengthSquared = dx * dx + dy * dy
+        const t = lengthSquared ? Math.max(0, Math.min(1, ((point.x - ax) * dx + (point.y - ay) * dy) / lengthSquared)) : 0
+        const x = ax + t * dx, y = ay + t * dy
         if (x < pad.left || x > pad.left + tf.plotW || y < pad.top || y > pad.top + tf.plotH) continue
         const d = (point.x - x) ** 2 + (point.y - y) ** 2
-        if (d < distance) { best = { sample, x, y }; distance = d }
+        if (!(d < distance)) continue
+        const sample: CurvePoint = { x: (1 - t) * start.x + t * end.x, y: (1 - t) * start.y + t * end.y }
+        for (const key of ['r', 't', 'theta'] as const) {
+          if (start[key] !== undefined && end[key] !== undefined) sample[key] = start[key] + t * (end[key] - start[key])
+        }
+        best = { sample, x, y }
+        distance = d
       }
     }
     return best
@@ -221,24 +245,29 @@ export function CartesianCanvas({
   const readings: [string, string][] = []
   if (snap) {
     const p = snap.sample
-    readings.push([logX ? 'ω' : xLabel, formatTick(logX ? 10 ** p.x : p.x) + (logX ? ' rad/s' : '')],
-      [yLabel, formatTick(p.y)])
+    readings.push([logX ? 'ω' : xLabel, formatTick(logX ? 10 ** p.x : p.x, (activeBounds.maxX - activeBounds.minX) / tf.plotW * (logX ? 10 ** p.x : 1)) + (logX ? ' rad/s' : '')],
+      [yLabel, formatTick(p.y, (activeBounds.maxY - activeBounds.minY) / tf.plotH)])
     if (p.theta !== undefined && p.r !== undefined)
       readings.push(['θ', formatTick(p.theta) + ' rad'], ['r', formatTick(p.r)])
     else if (p.t !== undefined) readings.push(['t', formatTick(p.t)])
   }
 
-  const minScale = onVisibleXRangeChange ? 0.01 : 0.15
+  const minScale = onVisibleXRangeChange ? 1e-4 : 0.15
+  const maxScale = onVisibleXRangeChange ? 1e7 : 40
+  const cameraSpan = {
+    spanX: viewOffset?.spanX ?? activeBounds.maxX - activeBounds.minX,
+    spanY: viewOffset?.spanY ?? activeBounds.maxY - activeBounds.minY,
+  }
   const zoomBy = (factor: number, anchor?: Point) => {
     setViewOffset((prev) => {
       const cx = prev ? prev.cx : (activeBounds.minX + activeBounds.maxX) / 2
       const cy = prev ? prev.cy : (activeBounds.minY + activeBounds.maxY) / 2
       const previousScale = prev?.scale ?? 1
-      const scale = Math.max(minScale, Math.min(40, previousScale * factor))
+      const scale = Math.max(minScale, Math.min(maxScale, previousScale * factor))
       const ratio = previousScale / scale
       return anchor
-        ? { cx: anchor.x + (cx - anchor.x) * ratio, cy: anchor.y + (cy - anchor.y) * ratio, scale }
-        : { cx, cy, scale }
+        ? { ...cameraSpan, cx: anchor.x + (cx - anchor.x) * ratio, cy: anchor.y + (cy - anchor.y) * ratio, scale }
+        : { ...cameraSpan, cx, cy, scale }
     })
   }
 
@@ -549,9 +578,10 @@ export function CartesianCanvas({
     if (pointersRef.current.size === 2 && pinchDist && startScale && pinchCenter && pinchSpan) {
       const [p1, p2] = Array.from(pointersRef.current.values())
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y)
-      const scale = Math.max(minScale, Math.min(40, startScale * dist / Math.max(1, pinchDist)))
+      const scale = Math.max(minScale, Math.min(maxScale, startScale * dist / Math.max(1, pinchDist)))
       const ratio = startScale / scale
       setViewOffset({
+        ...cameraSpan,
         cx: pinchCenter.x - (((p1.x + p2.x) / 2 - pad.left) / tf.plotW - 0.5) * pinchSpan.x * ratio,
         cy: pinchCenter.y + (((p1.y + p2.y) / 2 - pad.top) / tf.plotH - 0.5) * pinchSpan.y * ratio,
         scale,
@@ -566,6 +596,7 @@ export function CartesianCanvas({
     const worldDx = (dxPx / tf.plotW) * (activeBounds.maxX - activeBounds.minX)
     const worldDy = (dyPx / tf.plotH) * (activeBounds.maxY - activeBounds.minY)
     setViewOffset((prev) => ({
+      ...cameraSpan,
       cx: dragRef.current.startCx - worldDx,
       cy: dragRef.current.startCy + worldDy,
       scale: prev?.scale ?? 1,

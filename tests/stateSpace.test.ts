@@ -14,6 +14,7 @@ import {
   normInf,
   observerGain,
   outer,
+  phasePortrait,
   placePoles,
   simulateLti,
   transpose,
@@ -171,4 +172,18 @@ it('preserves input-output behavior across companion, observable, modal and Jord
       expect(Math.max(...y.map((v, i) => Math.abs(v.output - target[i].output)))).toBeLessThan(1e-8)
     }
   }
+})
+
+it('resolves stiff decay and fast rotations independently of output spacing', () => {
+  const base = { B: [0, 0], C: [1, 0], D: 0 }
+  const stiff = simulateLti({ ...base, A: [[-500, 0], [0, -1]] }, { initial: [1, 1], end: 1 })
+  expect(stiff.samples).toHaveLength(401)
+  expect(stiff.samples[1].state[0]).toBeCloseTo(Math.exp(-1.25), 5)
+  expect(stiff.samples.at(-1)!.state[1]).toBeCloseTo(Math.exp(-1), 8)
+  const A = [[0, 1], [-10000, 0]]
+  const rotating = simulateLti({ ...base, A }, { initial: [1, 0], samples: 11, end: 0.5 })
+  expect(rotating.samples.at(-1)!.output).toBeCloseTo(Math.cos(50), 4)
+  const phase = phasePortrait(A, [{ x: 1, y: 0 }], 0.5)
+  expect(phase.trajectories[0]).toHaveLength(401)
+  expect(phase.trajectories[0].at(-1)!.y).toBeCloseTo(-100 * Math.sin(50), 6)
 })

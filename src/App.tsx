@@ -288,7 +288,7 @@ export default function App() {
   const view = useMemo(() => {
     const safeVariant = Math.min(variantIndex, item.config.variants.length - 1)
     const curve = item.plotKind === 'cartesian' || item.plotKind === 'parametric' || item.plotKind === 'polar'
-    return evaluateItem(item, params, { variant: safeVariant, samples: curve ? CURVE_SAMPLES : 181 })
+    return evaluateItem(item, params, { variant: safeVariant, samples: curve ? CURVE_SAMPLES : undefined })
   }, [item, params, variantIndex])
 
   const activeSubject = typeof filters.subject === 'string' ? filters.subject : undefined

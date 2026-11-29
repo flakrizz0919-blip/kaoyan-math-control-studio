@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { catalog, catalogById } from '../src/data'
 import { evaluateItem } from '../src/engine'
-import { cartesianDomainMin, CURVE_SAMPLES, viewportSampleCount, visibleSamplingDomain } from '../src/engine/curveDomain'
+import { cartesianDomain, CURVE_SAMPLES, viewportSampleCount, visibleSamplingDomain } from '../src/engine/curveDomain'
 import type { CartesianModel, Range } from '../src/types'
 import { createPlotTransform, traceCurve } from '../src/ui/visualizers/plotHelpers'
 
@@ -16,8 +16,8 @@ it.each<[string[], Range]>([
   [['abs', 'sign', 'floor', 'fraction', 'gaussian', 'gaussianIntegral', 'sincIntegral',
     'hook', 'witchRational', 'expInv', 'logisticJump', 'flatBump'], [-8, 8]],
   [['powerExpX'], [0.005, 3.5]], [['powerExpInv'], [0.05, 12]],
-  [['limitSinc'], [-12, 12]], [['limitEuler'], [0.05, 80]], [['odeSecond'], [0, 10]], [['odeEuler'], [0.05, 8]],
-  [['cycloid'], [0, 4 * Math.PI]], [['archimedes'], [0, 6 * Math.PI]], [['logSpiral'], [-2 * Math.PI, 4 * Math.PI]],
+  [['limitSinc'], [-12, 12]], [['limitEuler'], [-15, 15]], [['odeSecond'], [0, 10]], [['odeEuler'], [0.05, 8]],
+  [['cycloid'], [0, 4 * Math.PI]], [['archimedes'], [0, 6 * Math.PI]], [['logSpiral'], [-4 * Math.PI, 4 * Math.PI]],
 ])('opens %j over the specified independent-variable interval', (models, range) => {
   const variants = catalog.flatMap(item => item.config.variants.map(v => ({ model: v.model, domain: v.domain })))
   for (const model of models) expect(variants.find(v => v.model === model)?.domain, model).toEqual(range)
@@ -29,9 +29,9 @@ it('frames the intercept, horizontal asymptote and exponential rise independentl
   const view = evaluateItem(item, {}, { variant: 1, samples: CURVE_SAMPLES })
   if (view.kind !== 'curves') throw Error('Expected the natural exponential curve')
   const points = view.series[0].segments[0]
-  expect(points).toHaveLength(321)
+  expect(points).toSatisfy((p: unknown[]) => p.length >= 601)
   expect(points[0].y).toBeCloseTo(Math.exp(-6), 10)
-  expect(points[160]).toEqual({ x: 0, y: 1 })
+  expect(points.find(p => p.x === 0)).toEqual({ x: 0, y: 1 })
   expect(points.at(-1)!.y).toBeCloseTo(Math.exp(6), 10)
   expect(catalogById.get('logarithm')!.defaultView?.yRange).toEqual([-5, 5])
   for (const [id, start, end, yRange] of [
@@ -47,25 +47,27 @@ it('buffers pans, refines a zoomed-in window and stops at the real branch and nu
   expect(visibleSamplingDomain([-30, 30], [-6, 6])).toEqual([-39, 39])
   expect(visibleSamplingDomain([-31, 29], [-39, 39])).toBeUndefined()
   expect(visibleSamplingDomain([50, 51], [-120, 120])).toEqual([49.85, 51.15])
-  expect(visibleSamplingDomain([-300, 300], [-6, 6])).toEqual([-120, 120])
-  expect(visibleSamplingDomain([125, 130], [-120, 120])).toBeUndefined()
-  for (const model of ['log', 'naturalLog', 'powerExpX', 'powerExpInv', 'odeEuler', 'limitEuler'] as const) {
-    expect(cartesianDomainMin(model)).toBe(1e-4)
-    expect(visibleSamplingDomain([-30, 30], [0.005, 16], cartesianDomainMin(model))?.[0]).toBe(1e-4)
-  }
-  expect(cartesianDomainMin('acosh')).toBe(1)
+  expect(visibleSamplingDomain([-1000, 1000], [-6, 6])).toEqual([-1300, 1300])
+  expect(visibleSamplingDomain([2e6, 3e6], [-6, 6])).toBeUndefined()
+  const log = cartesianDomain('naturalLog')
+  const close = visibleSamplingDomain([-0.001, 0.001], [0.005, 16], log)!
+  expect(close[0]).toBeGreaterThan(0)
+  expect(close[0]).toBeLessThan(1e-6)
+  expect(visibleSamplingDomain([1e-6, 1e-3], [0.005, 16], log)![0]).toBeLessThan(1e-6)
+  expect(cartesianDomain('integralInfinity').min).toBe(1)
+  expect(cartesianDomain('acosh').min).toBe(1)
   expect(visibleSamplingDomain([-30, -20], [1, 12], 1)).toBeUndefined()
-  const locked: CartesianModel[] = ['asin', 'acos', 'atanh', 'dirichlet', 'thomae', 'oscillation',
-    'integralZero', 'integralInfinity', 'taylorAtan', 'taylorLog', 'taylorTan', 'taylorPower', 'taylorExp', 'taylorCos', 'taylorSin']
-  for (const model of locked) expect(cartesianDomainMin(model)).toBeUndefined()
+  expect(cartesianDomain('atanh')).toMatchObject({ min: -1, max: 1, openMin: true, openMax: true })
+  for (const model of ['taylorSin', 'taylorLog', 'oscillation', 'limitEuler', 'odeSecond'] as CartesianModel[])
+    expect(cartesianDomain(model)).toMatchObject({ min: -1e6, max: 1e6 })
 })
 
 it('evaluates every expandable variant in wide and displaced viewports using only finite points', () => {
   for (const item of catalog) {
     if (item.plotKind !== 'cartesian') continue
     for (const [variant, v] of item.config.variants.entries()) {
-      const min = cartesianDomainMin(v.model)
-      if (min === undefined) continue
+      const { min, max } = cartesianDomain(v.model, v.domain)
+      if (max < 85) continue
       for (const range of [[-30, 30], [65, 85]] as Range[]) {
         const domain: Range = [Math.max(min, range[0]), range[1]]
         const samples = viewportSampleCount(domain, v.domain!)

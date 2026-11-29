@@ -55,18 +55,18 @@ export function routhTable(coeff: number[]) {
   return { rows, auxiliaryRows, rightHalfPlane: first.filter((x, i) => i > 0 && x * first[i - 1] < 0).length }
 }
 /** Time, frequency and pole-zero data for the same (possibly delayed or improper) transfer function. */
-export function transferViews(tf: TransferFunction, end = 8, n = 201) {
+export function transferViews(tf: TransferFunction, end = 8, n = 401) {
   return {
     tf,
     step: timeResponse(tf, 'step', end, n),
     impulse: timeResponse(tf, 'impulse', end, n),
-    bode: bode(tf, 0.01, 100, n),
-    nyquist: nyquistCurve(tf, 0.01, 100, n),
+    bode: bode(tf, 0.01, 100, Math.max(601, n)),
+    nyquist: nyquistCurve(tf, 0.01, 100, Math.max(601, n)),
     poles: polynomialRoots(tf.den),
     zeros: polynomialRoots(tf.num),
   }
 }
-export function classicalLab(model: LinkModel, p: Parameters, n = 161) {
+export function classicalLab(model: LinkModel, p: Parameters, n = 401) {
   if (model === 'signals') {
     const times = linspace(0, 6, n),
       fs = [
@@ -222,6 +222,8 @@ export function classicalLab(model: LinkModel, p: Parameters, n = 161) {
     routh: model === 'routh' ? routhTable(unityFeedback(tf).den) : null,
   }
 }
+// Moving the gain marker leaves every sampled branch unchanged.
+let lastLocus: { model: RootModel; count: number; result: ReturnType<typeof rootLocus> } | undefined
 export function locusLab(model: RootModel, p: Parameters, n: number) {
   const three = model === 'threePoles' || model === 'threeOne'
   const tf: TransferFunction = {
@@ -229,12 +231,15 @@ export function locusLab(model: RootModel, p: Parameters, n: number) {
     den: three ? [1, 6, 8, 0] : [1, 2, 0],
   }
   const sign = model === 'positive' ? -1 : 1
+  if (lastLocus?.model !== model || lastLocus.count !== n) {
+    lastLocus = { model, count: n, result: rootLocus(tf, 60, n, sign) }
+  }
   return {
     kind: 'rootLocus' as const,
     tf,
     gain: p.K,
     currentPoles: polynomialRoots(polyAdd(tf.den, tf.num, sign * p.K)),
-    ...rootLocus(tf, 60, n, sign),
+    ...lastLocus.result,
   }
 }
 export function nonlinearLab(model: NonlinearModel, p: Parameters, options: EvaluationOptions) {

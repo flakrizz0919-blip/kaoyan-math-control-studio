@@ -30,27 +30,13 @@ function bodeToSeries(points: BodePoint[], label: string, field: 'magnitudeDb' |
 }
 
 function nyquistToSeries(
-  nyq: { positive: { re: number; im: number }[]; negative: { re: number; im: number }[] },
+  nyq: TransferView['nyquist'],
   labelPrefix = '',
 ): Series[] {
-  const clamp = (z: { re: number; im: number }) =>
-    Math.hypot(z.re, z.im) <= 25 ? { x: z.re, y: z.im } : null
-  const split = (arr: { re: number; im: number }[]) => {
-    const segs: { x: number; y: number }[][] = []
-    let cur: { x: number; y: number }[] = []
-    for (const z of arr) {
-      const p = clamp(z)
-      if (!p) {
-        if (cur.length) segs.push(cur)
-        cur = []
-      } else cur.push(p)
-    }
-    if (cur.length) segs.push(cur)
-    return segs
-  }
+  const points = (segment: Complex[]) => segment.map(z => ({ x: z.re, y: z.im }))
   return [
-    { label: `${labelPrefix}ω > 0`, segments: split(nyq.positive) },
-    { label: `${labelPrefix}ω < 0 (对称支)`, segments: split(nyq.negative) },
+    { label: `${labelPrefix}ω > 0`, segments: nyq.positiveSegments.map(points) },
+    { label: `${labelPrefix}ω < 0 (对称支)`, segments: nyq.negativeSegments.map(points) },
   ]
 }
 
@@ -222,20 +208,16 @@ export function ControlVisualizer({
 
   if (view.kind === 'nonlinearity') {
     const ioSeries: Series[] = [{ label: '输入输出特性 y(x)', segments: [view.loop] }]
-    const negInvSeries: Series[] = [
-      {
-        label: '负倒描述函数 −1/N(A)',
-        segments: [
-          view.amplitudeCurve
-            .filter((p) => Math.hypot(p.re, p.im) > 1e-6)
-            .map((p) => {
-              const d = p.re * p.re + p.im * p.im
-              return { x: -p.re / d, y: p.im / d }
-            })
-            .filter((p) => Math.hypot(p.x, p.y) < 30),
-        ],
-      },
-    ]
+    const inverseSegments: Series['segments'] = []
+    let branch: Series['segments'][number] = []
+    for (const p of view.amplitudeCurve) {
+      const magnitude = Math.hypot(p.re, p.im)
+      const x = -(p.re / magnitude) / magnitude, y = (p.im / magnitude) / magnitude
+      if (Number.isFinite(x) && Number.isFinite(y)) branch.push({ x, y })
+      else if (branch.length) { inverseSegments.push(branch); branch = [] }
+    }
+    if (branch.length) inverseSegments.push(branch)
+    const negInvSeries: Series[] = [{ label: '负倒描述函数 −1/N(A)', segments: inverseSegments }]
     const nMagSeries: Series[] = [
       {
         label: '|N(A)| 随幅值 A 变化',
@@ -346,6 +328,9 @@ export function ControlVisualizer({
   if (view.comparison) {
     nyquistSeries.push(...nyquistToSeries(view.comparison.nyquist, '基准 '))
   }
+  // Frame the critical point and its neighborhood while retaining the full branches for inspection.
+  const nyquistFrame = nyquistSeries.map(s => ({ ...s, segments: s.segments.map(segment =>
+    segment.filter(p => Math.hypot(p.x, p.y) <= 25)) }))
   const nyquistMarkers: PlotMarker[] = [
     { x: -1, y: 0, shape: 'cross', tone: 'danger', label: '(-1, j0)', emphasis: true },
   ]
@@ -425,7 +410,7 @@ export function ControlVisualizer({
   if (subView === 'nyquist') {
     return (
       <CartesianCanvas
-        series={nyquistSeries}
+        series={nyquistSeries} framingSeries={nyquistFrame}
         unitCircle directions="primary" animateKey={animateKey}
         markers={nyquistMarkers}
         xLabel="Re G(jω)"
@@ -575,7 +560,7 @@ export function ControlVisualizer({
           )}
         </div>
         <CartesianCanvas
-          series={nyquistSeries}
+          series={nyquistSeries} framingSeries={nyquistFrame}
           unitCircle directions="primary" animateKey={animateKey}
           markers={nyquistMarkers}
           xLabel="Re"

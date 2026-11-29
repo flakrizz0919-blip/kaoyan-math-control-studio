@@ -31,7 +31,7 @@ function QuizPlot({ item, theme, ...motion }: { item: CatalogItem; theme: Theme 
   const [params, setParams] = useState(() => defaultParameters(item))
   const [parameter, setParameter] = useState(item.params[0]?.key ?? '')
   const param = item.params.find(p => p.key === parameter)
-  const view = useMemo(() => evaluateItem(item, params, { samples: 121 }), [item, params])
+  const view = useMemo(() => evaluateItem(item, params), [item, params])
   const change = (key: string, value: number) => setParams(prev => ({ ...prev, [key]: value }))
   return (
     <>

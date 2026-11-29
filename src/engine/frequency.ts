@@ -32,12 +32,34 @@ function lowPhase(p: number[]) {
   while (i > 0 && !p[i]) i--
   return (p[i] < 0 ? 180 : 0) + (p.length - 1 - i) * 90
 }
-export function bode(tf: TransferFunction, min = 0.01, max = 100, count = 241): BodePoint[] {
+function frequencyGrid(tf: TransferFunction, min: number, max: number, count: number) {
   if (min <= 0 || max <= min) throw new RangeError('Expected a positive frequency band')
+  const grid = linspace(Math.log(min), Math.log(max), count).map(Math.exp)
+  grid[0] = min
+  grid[grid.length - 1] = max
+  if (count < 601) return grid
+
+  const frequencies = new Set(grid)
+  const include = (w: number) => {
+    if (w > min && w < max) frequencies.add(w)
+  }
+  for (const root of [...polynomialRoots(tf.den), ...polynomialRoots(tf.num)]) {
+    const center = cabs(root)
+    if (!center || root.im < 0) continue
+    // The real part sets the half-width of an isolated, lightly damped resonance.
+    const width = Math.min(0.25, Math.max(1e-6, Math.abs(root.re) / center))
+    for (const offset of linspace(-3, 3, 25)) include(center * Math.exp(width * offset))
+    if (root.im > 0) {
+      include(root.im)
+      include(Math.sqrt(Math.max(0, root.im ** 2 - root.re ** 2)))
+    }
+  }
+  return [...frequencies].sort((a, b) => a - b)
+}
+export function bode(tf: TransferFunction, min = 0.01, max = 100, count = 601): BodePoint[] {
   let last = lowPhase(tf.num) - lowPhase(tf.den)
-  return linspace(Math.log(min), Math.log(max), count).map((log) => {
-    const omega = Math.exp(log),
-      z = frequencyResponse({ ...tf, delay: 0 }, omega),
+  return frequencyGrid(tf, min, max, count).map((omega) => {
+    const z = frequencyResponse({ ...tf, delay: 0 }, omega),
       mag = cabs(z)
     if (!Number.isFinite(mag) || mag === 0) return { omega, magnitudeDb: null, phaseDeg: null }
     const wrapped = Math.atan2(z.im, z.re) * deg
@@ -114,12 +136,34 @@ export function stabilityMargins(tf: TransferFunction, min = 0.001, max = 1000, 
     band: [min, max],
   }
 }
-export function nyquistCurve(tf: TransferFunction, min = 0.01, max = 100, count = 241) {
-  const positive = linspace(Math.log(min), Math.log(max), count)
-    .map(Math.exp)
-    .map((omega) => ({ omega, ...frequencyResponse(tf, omega) }))
-    .filter((p) => Number.isFinite(p.re + p.im))
-  return { positive, negative: positive.map((z) => ({ omega: -z.omega, ...conj(z) })).reverse() }
+export function nyquistCurve(tf: TransferFunction, min = 0.01, max = 100, count = 601) {
+  const axisPoles = polynomialRoots(tf.den)
+    .filter(p => p.im >= min && p.im <= max && Math.abs(p.re) <= 1e-12 * p.im)
+    .map(p => p.im)
+    .sort((a, b) => a - b)
+  type Sample = Complex & { omega: number }
+  const positiveSegments: Sample[][] = []
+  let segment: Sample[] = []
+  let pole = 0
+  for (const omega of frequencyGrid(tf, min, max, count)) {
+    while (pole < axisPoles.length && axisPoles[pole] < omega) {
+      if (segment.length) positiveSegments.push(segment)
+      segment = []
+      pole++
+    }
+    if (omega === axisPoles[pole]) continue
+    const z = frequencyResponse(tf, omega)
+    if (Number.isFinite(z.re) && Number.isFinite(z.im)) segment.push({ omega, ...z })
+    else {
+      if (segment.length) positiveSegments.push(segment)
+      segment = []
+    }
+  }
+  if (segment.length) positiveSegments.push(segment)
+  const negativeSegments = positiveSegments.map(points =>
+    points.map(z => ({ omega: -z.omega, ...conj(z) })).reverse(),
+  ).reverse()
+  return { positive: positiveSegments.flat(), negative: negativeSegments.flat(), positiveSegments, negativeSegments }
 }
 /** Clockwise contour around the open RHP. CCW image winding W gives Z=P-W=P-2N.
  * Imaginary-axis poles are excluded with rightward semicircles. Critical contours have no winding. */

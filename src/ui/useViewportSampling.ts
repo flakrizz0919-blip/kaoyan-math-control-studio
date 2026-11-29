@@ -1,18 +1,31 @@
 import { useCallback, useState } from 'react'
-import { visibleSamplingDomain } from '../engine/curveDomain'
+import { visibleSamplingDomain, type CurveDomain } from '../engine/curveDomain'
 import type { Range } from '../types'
 
-export function useViewportSampling(plotKey: string, initial: Range, samplingMin?: number) {
-  const [sample, setSample] = useState<{ key: string; domain: Range | null }>({ key: plotKey, domain: null })
-  if (sample.key !== plotKey) setSample({ key: plotKey, domain: null })
-  const sampledDomain = sample.key === plotKey && sample.domain ? sample.domain : initial
+export interface PlotWindow {
+  visibleX: Range
+  yBounds: Range
+  extendParameterDomain?: boolean
+  width: number
+  gesture: boolean
+}
 
-  const onVisibleXRangeChange = useCallback((visible: Range | null) => {
+export function useViewportSampling(plotKey: string, initial: Range, limits?: CurveDomain, parametric = false) {
+  type Sample = { key: string; domain: Range; window?: PlotWindow }
+  const [sample, setSample] = useState<Sample>({ key: plotKey, domain: initial })
+  if (sample.key !== plotKey) setSample({ key: plotKey, domain: initial })
+
+  const update = useCallback((window: PlotWindow | null) => {
     setSample(previous => {
-      if (!visible) return previous.domain ? { key: plotKey, domain: null } : previous
-      const domain = visibleSamplingDomain(visible, previous.domain ?? initial, samplingMin)
-      return domain ? { key: plotKey, domain } : previous
+      if (!window) return { key: plotKey, domain: initial }
+      const domain = parametric ? initial
+        : visibleSamplingDomain(window.visibleX, previous.domain, limits) ?? previous.domain
+      return { key: plotKey, domain, window }
     })
-  }, [plotKey, initial, samplingMin])
-  return { sampledDomain, onVisibleXRangeChange: samplingMin === undefined ? undefined : onVisibleXRangeChange }
+  }, [initial, limits, parametric, plotKey])
+  return {
+    sampledDomain: sample.domain,
+    sampleWindow: sample.window,
+    onVisibleXRangeChange: limits || parametric ? update : undefined,
+  }
 }

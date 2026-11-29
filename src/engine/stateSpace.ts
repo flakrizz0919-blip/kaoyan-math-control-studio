@@ -137,9 +137,15 @@ export function classifyEquilibrium(a: Matrix) {
   const scalar = Math.abs(a[0][0] - a[1][1]) + Math.abs(a[0][1]) + Math.abs(a[1][0]) < 1e-10 * scale
   return prefix + (scalar ? '-star-node' : '-defective-node')
 }
-export function transitionSamples(a: Matrix, end = 4, samples = 101) {
+export function transitionSamples(a: Matrix, end = 4, samples = 401) {
   const times = linspace(0, end, samples)
-  return times.map((t) => ({ t, phi: matrixExp(a, t) }))
+  const step = matrixExp(a, times[1])
+  let phi = identity(a.length)
+  return times.map((t, i) => {
+    // exp(A(t+h)) = exp(Ah) exp(At). Re-anchor periodically to bound roundoff.
+    if (i > 0) phi = i % 32 === 0 ? matrixExp(a, t) : multiply(step, phi)
+    return { t, phi }
+  })
 }
 export function phasePortrait(
   a: Matrix,
@@ -152,7 +158,7 @@ export function phasePortrait(
     { x: -1, y: 1 },
   ],
   end = 4,
-  samples = 101,
+  samples = 401,
 ) {
   const vectorField = linspace(-2, 2, 11).flatMap((x) =>
     linspace(-2, 2, 11).map((y) => {

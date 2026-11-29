@@ -67,7 +67,7 @@ function evenOdd(p: number[]) {
   ;[...p].reverse().forEach((x, i) => (i % 2 ? odd : even).push((-1) ** Math.floor(i / 2) * x))
   return [polyTrim(even.reverse()), polyTrim(odd.reverse())]
 }
-export function rootLocus(tf: TransferFunction, maxGain = 30, count = 121, feedback: 1 | -1 = 1) {
+export function rootLocus(tf: TransferFunction, maxGain = 30, count = 361, feedback: 1 | -1 = 1) {
   const d = polyTrim(tf.den),
     n = polyTrim(tf.num)
   if (tf.delay || d.length <= n.length || n.every((v) => v === 0))
@@ -104,8 +104,21 @@ export function rootLocus(tf: TransferFunction, maxGain = 30, count = 121, feedb
     const gain = gainAt(complex(0, omega))
     return gain === null ? [] : [{ omega, gain }]
   })
-  const gains = linspace(0, maxGain, count),
-    branches = poles.map((z) => [z])
+  const gainSet = new Set(linspace(0, 1, count).map((t) => maxGain * t * t))
+  const spacing = maxGain / (count - 1)
+  for (const { gain } of [...breakaways, ...crossings]) {
+    if (gain < 0 || gain > maxGain) continue
+    gainSet.add(gain)
+    // Follow the square-root split at a repeated root from both sides.
+    for (const fraction of [0.01, 0.04, 0.16, 0.5]) {
+      for (const sign of [-1, 1]) {
+        const nearby = gain + sign * spacing * fraction
+        if (nearby > 0 && nearby < maxGain) gainSet.add(nearby)
+      }
+    }
+  }
+  const gains = [...gainSet].sort((a, b) => a - b)
+  const branches = poles.map((z) => [z])
   for (const gain of gains.slice(1)) {
     const roots = polynomialRoots(polyAdd(d, n, feedback * gain))
     const sorted = match(

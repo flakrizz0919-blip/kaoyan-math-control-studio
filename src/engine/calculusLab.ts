@@ -9,6 +9,7 @@ import type {
   Series,
   Surface,
 } from '../types'
+import type { SamplingOptions } from './mathEval'
 import {
   contourGrid,
   integrate,
@@ -32,9 +33,21 @@ function realPower(x: number, a: number) {
   }
   return NaN
 }
+// Cache integrals on a short, fixed lattice. Each viewport query then needs
+// only a small Simpson panel for the residual interval, independent of |x|.
+function partialIntegral(f: (x: number) => number) {
+  const cumulative = [0], step = 0.125
+  return (u: number) => {
+    const index = Math.floor(u / step)
+    for (let i = cumulative.length; i <= index; i++)
+      cumulative.push(cumulative[i - 1] + integrate(f, (i - 1) * step, i * step, 8))
+    return cumulative[index] + integrate(f, index * step, u, 6)
+  }
+}
 function repeatedBreaks(range: Range, offset: number, period: number) {
   const start = Math.ceil((range[0] - offset) / period),
     end = Math.floor((range[1] - offset) / period)
+  if (end - start > 1000) return []
   return Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => offset + (start + i) * period)
 }
 const taylorFunctions: Record<string, (x: number, a: number) => number> = {
@@ -92,17 +105,22 @@ export function cartesianLab(
   range: Range,
   count: number,
   label: string,
+  options: SamplingOptions = {},
 ): CurveView {
   const { a = 1, k = 1, h = 0, C = 1, v = 0 } = p
   const curves: Series[] = []
-  const add = (name: string, f: (x: number) => number, breaks: number[] = []) =>
-    curves.push({ label: name, segments: sampleCartesian(f, range, count, breaks) })
+  const add = (name: string, f: (x: number) => number, breaks: number[] = [], sampling: SamplingOptions = {}) =>
+    curves.push({ label: name, segments: sampleCartesian(f, range, count, breaks, { ...options, ...sampling }) })
   const points = (name: string, pts: Point[]) =>
     curves.push({ label: name, style: 'points', segments: [pts] })
   const result: CurveView = { kind: 'curves', series: curves }
   if (model in taylorFunctions) {
     const coef = taylorCoefficients(model, p.n, p.center, p.alpha)
-    add(label, (x) => taylorFunctions[model](x, p.alpha))
+    const restricted = model === 'taylorLog' || model === 'taylorPower'
+    const period = model === 'taylorTan' ? { offset: Math.PI / 2, step: Math.PI } : undefined
+    const breaks = period ? repeatedBreaks(range, period.offset, period.step) : restricted ? [-1] : []
+    add(label, x => restricted && x <= -1 ? NaN : model === 'taylorTan'
+      ? safeDiv(Math.sin(x), Math.cos(x)) : taylorFunctions[model](x, p.alpha), breaks, { period, omitSeams: !!period })
     add('泰勒多项式', (x) => coef.reduceRight((s, v) => s * (x - p.center) + v, 0))
     return result
   }
@@ -137,16 +155,18 @@ export function cartesianLab(
     catenary: (x) => a * Math.cosh(x / a),
     powerExpX: (x) => (x > 0 ? Math.exp(a * x * Math.log(x)) : NaN),
     powerExpInv: (x) => (x > 0 ? Math.exp((a * Math.log(x)) / x) : NaN),
-    expInv: (x) => (Math.abs(x) < 1e-6 ? NaN : Math.exp(a / x)),
-    logisticJump: (x) => (Math.abs(x) < 1e-6 ? NaN : 1 / (1 + Math.exp(a / x))),
-    flatBump: (x) => (Math.abs(x) < 1e-6 ? 0 : Math.exp(-a / (x * x))),
+    expInv: (x) => (x === 0 ? NaN : Math.exp(a / x)),
+    logisticJump: (x) => (x === 0 ? NaN : 1 / (1 + Math.exp(a / x))),
+    flatBump: (x) => (x === 0 ? 0 : Math.exp(-a / (x * x))),
     witchRational: (x) => (a * x) / (1 + x * x),
   }
   if (basic[model]) {
     let breaks: number[] = []
-    if (model === 'floor' || model === 'fraction') breaks = repeatedBreaks(range, h, 1)
-    if (model === 'tan' || model === 'sec') breaks = repeatedBreaks(range, Math.PI / (2 * k), Math.PI / k)
-    if (model === 'cot' || model === 'csc') breaks = repeatedBreaks(range, 0, Math.PI / k)
+    let period: SamplingOptions['period']
+    if (model === 'floor' || model === 'fraction') period = { offset: h, step: 1 }
+    if (model === 'tan' || model === 'sec') period = { offset: Math.PI / (2 * k), step: Math.abs(Math.PI / k) }
+    if (model === 'cot' || model === 'csc') period = { offset: 0, step: Math.abs(Math.PI / k) }
+    if (period) breaks = repeatedBreaks(range, period.offset, period.step)
     if (model === 'expInv' || model === 'logisticJump') breaks = [0]
     if (model === 'sign') {
       breaks = [h]
@@ -154,28 +174,52 @@ export function cartesianLab(
     }
     if ((model === 'power' && p.alpha <= 0) || (model === 'rationalPower' && p.num <= 0)) breaks = [0]
     if (model === 'log' && p.base === 1) result.note = '底数必须为正且不等于 1。'
-    else add(label, basic[model], breaks)
+    else add(label, basic[model], breaks, { period, omitSeams: ['tan', 'cot', 'sec', 'csc'].includes(model), knots: model === 'abs' ? [h] : [] })
     return result
   }
   switch (model) {
-    case 'oscillation':
-      add(label, (x) => (x === 0 ? 0 : x ** p.p * Math.sin(1 / x)), [0])
+    case 'oscillation': {
+      // Within each display column retain the extrema nearest its centre.
+      // If individual periods are subpixel, their extrema outline the true envelope.
+      const knots: number[] = []
+      const columns = Math.min(900, Math.max(300, Math.ceil(options.width ?? 800)))
+      for (const sign of [-1, 1]) {
+        const lo = Math.max(0, Math.min(sign * range[0], sign * range[1]))
+        const hi = Math.max(sign * range[0], sign * range[1])
+        if (hi <= lo) continue
+        const edges = linspace(lo, hi, columns + 1)
+        for (let i = 1; i < edges.length; i++) {
+          const left = edges[i - 1], right = edges[i]
+          const first = Math.ceil((1 / right) / Math.PI - 0.5)
+          const last = Math.floor((1 / left) / Math.PI - 0.5)
+          const center = Math.floor((2 / (left + right)) / Math.PI - 0.5)
+          const start = Math.max(first, Math.min(last - 1, center))
+          for (let j = 0; j < 2 && j <= last - start; j++) {
+            const x = 1 / ((start + j + 0.5) * Math.PI)
+            if (x >= left && x <= right) knots.push(sign * x)
+          }
+        }
+      }
+      add(label, (x) => x === 0 ? 0 : x ** p.p * Math.sin(1 / x), [0], { knots })
       add('上包络', (x) => Math.abs(x) ** p.p)
       add('下包络', (x) => -(Math.abs(x) ** p.p))
       break
+    }
     case 'dirichlet':
     case 'thomae': {
+      const start = Math.max(0, range[0]), end = Math.min(1, range[1])
+      if (start >= end) break
       const rats: Point[] = [],
         gcd = (x: number, y: number): number => (y ? gcd(y, x % y) : x)
       for (let q = 1; q <= p.q; q++)
-        for (let m = Math.ceil(range[0] * q); m <= range[1] * q; m++)
+        for (let m = Math.ceil(start * q); m <= end * q; m++)
           if (gcd(Math.abs(m), q) === 1) rats.push({ x: m / q, y: model === 'dirichlet' ? 1 : 1 / q })
       points('既约有理数样点', rats)
       points(
         '无理数样点',
-        linspace(range[0], range[1], count)
+        linspace(start, end, Math.max(601, count))
           .slice(0, -1)
-          .map((x) => ({ x: x + (Math.SQRT2 * (range[1] - range[0])) / (2 * count), y: 0 })),
+          .map((x) => ({ x: x + (Math.SQRT2 * (end - start)) / (2 * Math.max(601, count)), y: 0 })),
       )
       result.note = '有限样点示意。最大分母限制有理样点的密度。'
       break
@@ -184,7 +228,20 @@ export function cartesianLab(
     case 'sincIntegral': {
       const f =
         model === 'gaussianIntegral' ? (x: number) => Math.exp(-a * x * x) : (x: number) => sinc(a * x)
-      add('变上限积分', (x) => integrate(f, 0, x))
+      const accumulated = partialIntegral(model === 'gaussianIntegral' ? t => Math.exp(-t * t) : sinc)
+      add('变上限积分', (x) => {
+        if (a === 0) return x
+        if (model === 'gaussianIntegral') {
+          const u = Math.min(Math.abs(x) * Math.sqrt(a), 8)
+          return Math.sign(x) * accumulated(u) / Math.sqrt(a)
+        }
+        const u = Math.abs(a * x)
+        if (u < 32) return Math.sign(x) * accumulated(u) / Math.abs(a)
+        const inv = 1 / u, q = inv * inv
+        const si = Math.PI / 2 - Math.cos(u) * inv * (1 - q * (2 - q * (24 - 720 * q)))
+          - Math.sin(u) * q * (1 - q * (6 - q * (120 - 5040 * q)))
+        return Math.sign(x) * si / Math.abs(a)
+      })
       add('被积函数', f)
       break
     }
@@ -193,7 +250,9 @@ export function cartesianLab(
       add('极限', () => 1)
       break
     case 'limitEuler':
-      add(label, (x) => Math.exp(x * Math.log1p(1 / x)))
+      add(label, (x) => x < -1 || x > 0
+        ? Math.exp(x * (x > 0 && x < 0.5 ? Math.log1p(x) - Math.log(x) : Math.log1p(1 / x)))
+        : NaN, [-1, 0])
       add('极限', () => Math.E)
       break
     case 'limitLog':
@@ -216,9 +275,11 @@ export function cartesianLab(
         d = p.wn * Math.sqrt(Math.abs(1 - p.zeta * p.zeta))
       add(label, (x) => {
         if (p.zeta === 1) return Math.exp(-b * x) * (C + (v + b * C) * x)
-        const osc = p.zeta < 1 ? Math.cos : Math.cosh,
-          odd = p.zeta < 1 ? Math.sin : Math.sinh
-        return Math.exp(-b * x) * (C * osc(d * x) + ((v + b * C) * odd(d * x)) / d)
+        if (p.zeta > 1) {
+          const A = (v + (b + d) * C) / (2 * d), B = C - A
+          return (A === 0 ? 0 : A * Math.exp((-b + d) * x)) + (B === 0 ? 0 : B * Math.exp((-b - d) * x))
+        }
+        return Math.exp(-b * x) * (C * Math.cos(d * x) + ((v + b * C) * Math.sin(d * x)) / d)
       })
       break
     }
@@ -230,13 +291,13 @@ export function cartesianLab(
       const direction = model === 'integralZero' ? -1 : 1
       add(
         '截断积分',
-        (x) => direction * (p.p === 1 ? Math.log(x) : Math.expm1((1 - p.p) * Math.log(x)) / (1 - p.p)),
+        (x) => (x <= 0 || (direction === 1 ? x < 1 : x > 1)) ? NaN : direction * (p.p === 1 ? Math.log(x) : Math.expm1((1 - p.p) * Math.log(x)) / (1 - p.p)),
       )
       result.values = { convergence: (p.p - 1) * direction > 0 ? '收敛' : '发散' }
       break
     }
     case 'hook': {
-      add(label, (x) => (Math.abs(x) < 1e-6 ? NaN : x + a / x), [0])
+      add(label, (x) => (x === 0 ? NaN : x + a / x), [0])
       add('斜渐近线 y=x', (x) => x)
       result.values = { extremumX: Number(Math.sqrt(a).toFixed(4)), extremumY: Number((2 * Math.sqrt(a)).toFixed(4)) }
       break
@@ -250,30 +311,51 @@ export function planeCurveLab(
   range: Range,
   count: number,
   label: string,
+  options: SamplingOptions = {},
 ): CurveView {
   const { a } = p
+  const xs = options.extendParameterDomain === false ? undefined : options.visibleX, ys = options.yBounds
+  if (xs && (model === 'cycloid' || model === 'tractrix')) {
+    // Both monotone x(t) maps differ from a*t by at most a.
+    range = [xs[0] / a - 1, xs[1] / a + 1]
+  }
+  if (xs && ys && (model === 'archimedes' || model === 'logSpiral')) {
+    const nearest = (axis: Range) => Math.max(0, axis[0], -axis[1])
+    const inner = Math.hypot(nearest(xs), nearest(ys))
+    const outer = Math.hypot(Math.max(-xs[0], xs[1]), Math.max(-ys[0], ys[1]))
+    if (model === 'archimedes') range = [inner / a, outer / a]
+    else if (p.b !== 0) {
+      const pixel = Math.max(xs[1] - xs[0], ys[1] - ys[0]) / Math.max(options.width ?? 800, 100)
+      const t0 = Math.log(Math.max(pixel / 4, inner) / a) / p.b, t1 = Math.log(outer / a) / p.b
+      range = [Math.min(t0, t1), Math.max(t0, t1)]
+    }
+  }
   let segments: Point[][]
   switch (model) {
     case 'cycloid':
       segments = sampleParametric(
         (t) => ({ x: a * (t - Math.sin(t)), y: a * (1 - Math.cos(t)) }),
         range,
-        count,
+        count, [], options,
       )
       break
     case 'astroid':
-      segments = sampleParametric((t) => ({ x: a * Math.cos(t) ** 3, y: a * Math.sin(t) ** 3 }), range, count)
+      segments = sampleParametric((t) => ({ x: a * Math.cos(t) ** 3, y: a * Math.sin(t) ** 3 }), range, count, [], options)
       break
-    case 'folium':
-      segments = sampleParametric(
-        (t) => ({ x: safeDiv(3 * a * t, 1 + t ** 3), y: safeDiv(3 * a * t * t, 1 + t ** 3) }),
-        range,
-        count,
-        [-1],
-      )
+    case 'folium': {
+      const point = (t: number) => ({ x: safeDiv(3 * a * t, 1 + t ** 3), y: safeDiv(3 * a * t * t, 1 + t ** 3) })
+      if (xs) {
+        // Compactify both infinite tails at the origin and keep the original
+        // rational parameter on every sample used by the probe.
+        const knots = xs.filter(x => Math.abs(x) > 10 * a).map(x => Math.atan(-1 - a / x))
+        segments = sampleParametric(u => point(Math.tan(u)), [-Math.PI / 2, Math.PI / 2], count,
+          [-Math.PI / 4], { ...options, knots, omitSeams: true })
+          .map(line => line.map(q => ({ ...q, t: Math.tan(q.t) })))
+      } else segments = sampleParametric(point, range, count, [-1], { ...options, omitSeams: true })
       break
+    }
     case 'tractrix':
-      segments = sampleParametric((t) => ({ x: a * (t - Math.tanh(t)), y: a / Math.cosh(t) }), range, count)
+      segments = sampleParametric((t) => ({ x: a * (t - Math.tanh(t)), y: a / Math.cosh(t) }), range, count, [], options)
       break
     default: {
       const r = (t: number) => {
@@ -296,7 +378,9 @@ export function planeCurveLab(
         model === 'conic' && p.e >= 1
           ? [1, -1].flatMap((sign) => repeatedBreaks(range, sign * Math.acos(-1 / p.e), tau))
           : []
-      segments = samplePolar(r, range, count, breaks)
+      const knots = model === 'rose' ? repeatedBreaks(range, 0, Math.PI / (2 * p.n))
+        : model === 'lemniscate' ? repeatedBreaks(range, Math.PI / 4, Math.PI / 2) : []
+      segments = samplePolar(r, range, count, breaks, { ...options, knots, omitSeams: model === 'conic' })
     }
   }
   return { kind: 'curves', series: [{ label, segments }] }
@@ -304,19 +388,19 @@ export function planeCurveLab(
 
 export function surfaceLab(model: ModelsByKind['surface3d'], p: Parameters, options: EvaluationOptions = {}) {
   const { a = 1, b = 1, c = 1 } = p,
-    size = options.gridSize ?? 35,
+    size = options.gridSize ?? 55,
     extent = options.domain ?? [-3, 3]
   const surfaces: Surface[] = [],
     paths: Point3[][] = [],
     stationary: Point3[] = []
+  let contourSurfaces: Surface[] = surfaces
   let levels = [-2, -1, 0, 1, 2]
   if (model === 'ellipsoid' || model === 'oneSheet' || model === 'twoSheets' || model === 'cylinder') {
     const sheets = model === 'twoSheets' ? [1, -1] : [1]
     for (const sign of sheets) {
       const vs: Range =
         model === 'ellipsoid' ? [-Math.PI / 2, Math.PI / 2] : model === 'twoSheets' ? [0, 1.5] : [-1.5, 1.5]
-      surfaces.push(
-        parametricSurface(
+      const mesh = (resolution: number) => parametricSurface(
           (u, v) => {
             if (model === 'ellipsoid')
               return {
@@ -334,10 +418,14 @@ export function surfaceLab(model: ModelsByKind['surface3d'], p: Parameters, opti
           },
           [0, tau],
           vs,
-          size,
+          resolution,
           model,
-        ),
-      )
+        )
+      surfaces.push(mesh(size))
+      if (!options.gridSize) {
+        if (contourSurfaces === surfaces) contourSurfaces = []
+        contourSurfaces.push(mesh(81))
+      }
     }
   } else {
     const f = (x: number, y: number) => {
@@ -356,13 +444,24 @@ export function surfaceLab(model: ModelsByKind['surface3d'], p: Parameters, opti
           return x * x + 2 * y * y
       }
     }
-    surfaces.push(surfaceGrid(f, extent, extent, size, model))
+    const clustered = model === 'limitXY' || model === 'limitParabolic'
+    const mesh = (n: number) => {
+      if (!clustered || extent[0] >= 0 || extent[1] <= 0) return surfaceGrid(f, extent, extent, n, model)
+      const coord = (t: number) => (t < 0 ? extent[0] : extent[1]) * t * t
+      return parametricSurface((u, v) => {
+        const x = coord(u), y = model === 'limitParabolic' ? coord(v) * Math.abs(v) : coord(v)
+        return { x, y, z: f(x, y) }
+      }, [-1, 1], [-1, 1], n, model)
+    }
+    surfaces.push(mesh(size))
+    contourSurfaces = options.gridSize ? surfaces : [mesh(81)]
     if (model === 'limitXY' || model === 'limitParabolic') {
+      levels = [-0.4, -0.2, 0, 0.2, 0.4]
       for (const m of [0, p.m])
         for (const side of [-1, 1])
           paths.push(
-            linspace(0.001, 2, 51).map((t) => {
-              const x = t * side,
+            linspace(0.001, 1, 151).map((t) => {
+              const x = 2 * t * t * side,
                 y = m * (model === 'limitXY' ? x : x * x)
               return { x, y, z: f(x, y) }
             }),
@@ -390,6 +489,6 @@ export function surfaceLab(model: ModelsByKind['surface3d'], p: Parameters, opti
     surfaces,
     paths,
     stationary,
-    contours: levels.map((level) => ({ level, segments: surfaces.flatMap((s) => contourGrid(s, level)) })),
+    contours: levels.map((level) => ({ level, segments: contourSurfaces.flatMap((s) => contourGrid(s, level)) })),
   }
 }

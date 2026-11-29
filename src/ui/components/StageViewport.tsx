@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Pause, Play, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
 import type { CatalogItem, Parameters } from '../../types'
 import { evaluateItem, type ComputedView } from '../../engine/evaluateItem'
-import { cartesianDomainMin, DEFAULT_CURVE_DOMAIN, viewportSampleCount } from '../../engine/curveDomain'
+import { cartesianDomain, DEFAULT_CURVE_DOMAIN, viewportSampleCount } from '../../engine/curveDomain'
 import { useActiveIndicator } from '../useActiveIndicator'
 import { useViewportSampling } from '../useViewportSampling'
 import type { SwitchSubview } from '../useNavigationMotion'
@@ -125,15 +125,19 @@ export function StageViewport({
 
   const variant = item.config.variants[variantIndex]
   const initialDomain = variant.domain ?? DEFAULT_CURVE_DOMAIN
-  const samplingMin = item.plotKind === 'cartesian' ? cartesianDomainMin(item.config.variants[variantIndex].model) : undefined
-  const { sampledDomain, onVisibleXRangeChange } = useViewportSampling(plotKey, initialDomain, samplingMin)
+  const limits = useMemo(() => item.plotKind === 'cartesian'
+    ? cartesianDomain(item.config.variants[variantIndex].model, initialDomain) : undefined, [item, variantIndex, initialDomain])
+  const parameterized = item.plotKind === 'parametric' || item.plotKind === 'polar'
+  const { sampledDomain, sampleWindow, onVisibleXRangeChange } = useViewportSampling(plotKey, initialDomain, limits, parameterized)
   const visibleSeries = useMemo(() => {
-    if (view.kind !== 'curves' || sampledDomain === initialDomain) return
+    if (view.kind !== 'curves' || !sampleWindow) return
+    const gesture = sampleWindow.gesture || !!animatingKey
     const sampled = evaluateItem(item, params, {
-      variant: variantIndex, domain: sampledDomain, samples: viewportSampleCount(sampledDomain, initialDomain),
+      ...sampleWindow, gesture, variant: variantIndex, domain: sampledDomain,
+      samples: viewportSampleCount(sampledDomain, initialDomain, undefined, sampleWindow.width, gesture),
     })
     return sampled.kind === 'curves' ? sampled.series : undefined
-  }, [view, item, params, variantIndex, initialDomain, sampledDomain])
+  }, [view, item, params, variantIndex, initialDomain, sampledDomain, sampleWindow, animatingKey])
   const animatableParams = item.params.filter((p) => p.animatable !== false)
   const activeAnimParam =
     animatableParams.find((p) => p.key === (animatingKey ?? selectedSweep)) ?? animatableParams[0] ?? null
@@ -155,7 +159,7 @@ export function StageViewport({
     }
     if (quiz && (view.kind === 'reachability' || view.kind === 'canonical')) {
       const system = view.kind === 'reachability' ? view.system : view.system ?? view.reference
-      const samples = simulateLti(system, { end: 4, samples: 121 }).samples
+      const samples = simulateLti(system, { end: 4 }).samples
       const series = [{ label: 'y(t)', segments: [samples.map(s => ({ x: s.t, y: s.output }))] }]
       return <CartesianCanvas series={series} xLabel="t" theme={theme} showSeriesLegend={false} />
     }

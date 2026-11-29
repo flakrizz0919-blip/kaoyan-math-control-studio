@@ -32,7 +32,7 @@ export function evaluateItem(item: CatalogItem, overrides: Parameters = {}, opti
     p: Parameters = {}
   for (const def of item.params) p[def.key] = parameterValue(def, supplied[def.key] ?? def.defaultValue)
   const i = options.variant ?? 0,
-    n = options.samples ?? 161,
+    n = options.samples ?? (item.plotKind === 'rootLocus' ? 361 : item.plotKind === 'discreteControl' ? 161 : 401),
     variant = item.config.variants[i]
   if (!variant || !Number.isInteger(i)) throw new RangeError('Unknown model variant')
   if (!Number.isInteger(n) || n < 2 || n > 20001) throw new RangeError('Samples must be between 2 and 20001')
@@ -46,10 +46,10 @@ export function evaluateItem(item: CatalogItem, overrides: Parameters = {}, opti
     throw new RangeError('Expected an increasing finite domain')
   switch (item.plotKind) {
     case 'cartesian':
-      return cartesianLab(item.config.variants[i].model, p, domain, n, variant.label)
+      return cartesianLab(item.config.variants[i].model, p, domain, n, variant.label, options)
     case 'parametric':
     case 'polar':
-      return planeCurveLab(item.config.variants[i].model, p, domain, n, variant.label)
+      return planeCurveLab(item.config.variants[i].model, p, domain, n, variant.label, options)
     case 'surface3d':
       return surfaceLab(item.config.variants[i].model, p, options)
     case 'matrix2d':

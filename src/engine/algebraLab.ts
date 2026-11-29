@@ -70,14 +70,16 @@ export function eigenLab(model: ModelsByKind['eigen2d'], p: Parameters) {
       : null
   return { kind: 'eigen' as const, A, eigen, basis, diagonal, chain }
 }
-export function quadraticLab(p: Parameters, size = 35) {
+export function quadraticLab(p: Parameters, size?: number) {
   const analysis = quadraticForm(p.a, p.b, p.d)
-  const surface = surfaceGrid((x, y) => p.a * x * x + 2 * p.b * x * y + p.d * y * y, [-3, 3], [-3, 3], size)
+  const value = (x: number, y: number) => p.a * x * x + 2 * p.b * x * y + p.d * y * y
+  const surface = surfaceGrid(value, [-3, 3], [-3, 3], size ?? 55)
+  const contourSamples = size === undefined ? surfaceGrid(value, [-3, 3], [-3, 3], 81) : surface
   return {
     kind: 'quadratic' as const,
     analysis,
     surface,
-    contours: [-2, -1, 0, 1, 2].map((level) => ({ level, segments: contourGrid(surface, level) })),
+    contours: [-2, -1, 0, 1, 2].map((level) => ({ level, segments: contourGrid(contourSamples, level) })),
   }
 }
 export function systemLab(model: ModelsByKind['linearSystem'], p: Parameters) {

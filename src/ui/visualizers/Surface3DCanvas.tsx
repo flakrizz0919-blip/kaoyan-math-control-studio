@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Pause, Play, RotateCcw } from 'lucide-react'
 import type { Point, Point3, Series, Surface } from '../../types'
-import { project3D } from '../../engine/mathEval'
 import { CartesianCanvas, type PlotMarker } from './CartesianCanvas'
 import { formatTick, readCanvasColors, setupHiDPICanvas } from './plotHelpers'
 
@@ -52,6 +51,7 @@ export function Surface3DCanvas({
   const [elevation, setElevation] = useState(0.52)
   const [zoom, setZoom] = useState(1)
   const [autoRotate, setAutoRotate] = useState(false)
+  const [orbiting, setOrbiting] = useState(false)
   const inertiaFrame = useRef(0)
   const drag = useRef<{ id: number; x: number; y: number; time: number; vx: number; vy: number } | null>(null)
   const clampElevation = (angle: number) => Math.max(-1.25, Math.min(1.45, angle))
@@ -61,10 +61,10 @@ export function Surface3DCanvas({
     const motion = drag.current
     if (!motion || motion.id !== e.pointerId) return
     drag.current = null
-    if (e.type === 'pointercancel' || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (e.type === 'pointercancel' || matchMedia('(prefers-reduced-motion: reduce)').matches) { setOrbiting(false); return }
     const releaseDecay = Math.exp(-Math.max(0, e.timeStamp - motion.time) / 85)
     let vx = motion.vx * releaseDecay, vy = motion.vy * releaseDecay
-    if (Math.hypot(vx, vy) < 0.000035) return
+    if (Math.hypot(vx, vy) < 0.000035) { setOrbiting(false); return }
     let last = performance.now()
     const coast = (now: number) => {
       const dt = Math.max(0, Math.min(40, now - last))
@@ -75,6 +75,7 @@ export function Surface3DCanvas({
       setAzimuth(a => a + vx * dt)
       setElevation(a => clampElevation(a + vy * dt))
       if (Math.hypot(vx, vy) > 0.000035) inertiaFrame.current = requestAnimationFrame(coast)
+      else setOrbiting(false)
     }
     inertiaFrame.current = requestAnimationFrame(coast)
   }
@@ -140,6 +141,61 @@ export function Surface3DCanvas({
     return { minX, maxX, minY, maxY, minZ, maxZ }
   }, [surfaces])
 
+  // Mesh connectivity and color are invariant under orbit and zoom.
+  const mesh = useMemo(() => {
+    const vertices: Point3[] = []
+    const faces: { a: number; b: number; c: number; d: number; color: number; rowLine: boolean; colLine: boolean }[] = []
+    const movingFaces: typeof faces = []
+    const axes = ['x', 'y', 'z'] as const
+    const tolerance = {
+      x: (extent.maxX - extent.minX) * 0.002,
+      y: (extent.maxY - extent.minY) * 0.002,
+      z: (extent.maxZ - extent.minZ) * 0.002,
+    }
+    for (const { rows } of surfaces) {
+      const indices = rows.map(row => row.map(p => p ? vertices.push(p) - 1 : -1))
+      const gridInterval = Math.max(1, Math.round(rows.length / 24))
+      const cell = (i: number, j: number, w: number, h: number) => {
+        const a = indices[j][i], b = indices[j][i + w], c = indices[j + h][i + w], d = indices[j + h][i]
+        if (a < 0 || b < 0 || c < 0 || d < 0) return
+        const z = (vertices[a].z + vertices[b].z + vertices[c].z + vertices[d].z) / 4
+        const fraction = (z - extent.minZ) / (extent.maxZ - extent.minZ || 1)
+        return { a, b, c, d, color: Math.round(255 * fraction),
+          rowLine: (j + h) % gridInterval === 0, colLine: (i + w) % gridInterval === 0 }
+      }
+      // During motion, merge only blocks whose complete grid closely follows the corner interpolation.
+      const smoothBlock = (i: number, j: number, w: number, h: number, face: typeof faces[number]) => {
+        for (let y = 0; y <= h; y++) for (let x = 0; x <= w; x++) {
+          const p = rows[j + y][i + x]
+          if (!p) return false
+          const u = x / w, v = y / h
+          for (const axis of axes) {
+            const top = (1 - u) * vertices[face.a][axis] + u * vertices[face.b][axis]
+            const bottom = (1 - u) * vertices[face.d][axis] + u * vertices[face.c][axis]
+            if (Math.abs((1 - v) * top + v * bottom - p[axis]) > tolerance[axis]) return false
+          }
+        }
+        return true
+      }
+      const stride = Math.max(1, Math.round(rows.length / 18))
+      for (let j = 0; j + 1 < rows.length; j += stride) {
+        for (let i = 0; i + 1 < rows[j].length; i += stride) {
+          const w = Math.min(stride, rows[j].length - i - 1), h = Math.min(stride, rows.length - j - 1)
+          const block = cell(i, j, w, h)
+          const merged = block && smoothBlock(i, j, w, h, block)
+          if (merged) movingFaces.push(block)
+          for (let y = j; y < j + h; y++) for (let x = i; x < i + w; x++) {
+            const face = cell(x, y, 1, 1)
+            if (!face) continue
+            faces.push(face)
+            if (!merged) movingFaces.push(face)
+          }
+        }
+      }
+    }
+    return { vertices, faces, movingFaces }
+  }, [surfaces, extent])
+
   const contourSeries = useMemo<Series[]>(() => {
     const list: Series[] = contours
       .filter((c) => c.segments.length > 0)
@@ -192,17 +248,15 @@ export function Surface3DCanvas({
     const radius = Math.hypot(maxX - minX, maxY - minY, (maxZ - minZ) * zScale) / 2
     const scale = Math.max(10, Math.min(width - 26, height - 36)) * zoom / (2 * radius || 1)
 
+    const sinA = Math.sin(azimuth), cosA = Math.cos(azimuth)
+    const sinE = Math.sin(elevation), cosE = Math.cos(elevation)
     const proj = (p: Point3) => {
-      const norm: Point3 = {
-        x: p.x - cx,
-        y: p.y - cy,
-        z: (p.z - cz) * zScale,
-      }
-      const q = project3D(norm, azimuth, elevation)
+      const x = p.x - cx, y = p.y - cy, z = (p.z - cz) * zScale
+      const forward = x * cosA + y * sinA
       return {
-        x: width / 2 + q.x * scale,
-        y: height / 2 - q.y * scale,
-        depth: q.depth,
+        x: width / 2 + (-x * sinA + y * cosA) * scale,
+        y: height / 2 - (z * cosE - forward * sinE) * scale,
+        depth: forward * cosE + z * sinE,
       }
     }
 
@@ -254,51 +308,30 @@ export function Surface3DCanvas({
       ctx.restore()
     }
 
-    // Collect & depth-sort surface quads (Painter's algorithm)
-    interface Quad {
-      pts: { x: number; y: number }[]
-      depth: number
-      zNorm: number
-    }
-    const quads: Quad[] = []
-    for (const s of surfaces) {
-      const rows = s.rows
-      const projected = rows.map(row => row.map(p => p && proj(p)))
-      const step = rows.length > 36 ? 2 : 1
-      for (let j = 0; j < rows.length - step; j += step) {
-        for (let i = 0; i < rows[j].length - step; i += step) {
-          const p0 = rows[j][i]
-          const p1 = rows[j][i + step]
-          const p2 = rows[j + step][i + step]
-          const p3 = rows[j + step][i]
-          if (!p0 || !p1 || !p2 || !p3) continue
-          const q0 = projected[j][i]!
-          const q1 = projected[j][i + step]!
-          const q2 = projected[j + step][i + step]!
-          const q3 = projected[j + step][i]!
-          const avgZ = (p0.z + p1.z + p2.z + p3.z) / 4
-          quads.push({
-            pts: [q0, q1, q2, q3],
-            depth: (q0.depth + q1.depth + q2.depth + q3.depth) / 4,
-            zNorm: (avgZ - minZ) / (maxZ - minZ || 1),
-          })
-        }
-      }
-    }
-    quads.sort((a, b) => a.depth - b.depth)
-
-    for (const q of quads) {
+    const projected = mesh.vertices.map(proj)
+    const faces = orbiting || autoRotate ? mesh.movingFaces : mesh.faces
+    const order = faces.map(face => ({ face, depth:
+      projected[face.a].depth + projected[face.b].depth + projected[face.c].depth + projected[face.d].depth }))
+    order.sort((a, b) => a.depth - b.depth)
+    const gridColor = theme === 'light' ? 'rgba(15,39,56,0.25)' : 'rgba(255,255,255,0.21)'
+    ctx.lineWidth = 0.65
+    ctx.strokeStyle = gridColor
+    for (const { face } of order) {
+      const a = projected[face.a], b = projected[face.b], c = projected[face.c], d = projected[face.d]
       ctx.beginPath()
-      ctx.moveTo(q.pts[0].x, q.pts[0].y)
-      ctx.lineTo(q.pts[1].x, q.pts[1].y)
-      ctx.lineTo(q.pts[2].x, q.pts[2].y)
-      ctx.lineTo(q.pts[3].x, q.pts[3].y)
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+      ctx.lineTo(c.x, c.y)
+      ctx.lineTo(d.x, d.y)
       ctx.closePath()
-      ctx.fillStyle = heightPalette[Math.max(0, Math.min(255, Math.round(q.zNorm * 255)))]
+      ctx.fillStyle = heightPalette[face.color]
       ctx.fill()
-      ctx.strokeStyle = theme === 'light' ? 'rgba(15,39,56,0.22)' : 'rgba(255,255,255,0.16)'
-      ctx.lineWidth = 0.65
-      ctx.stroke()
+      if (face.rowLine || face.colLine) {
+        ctx.beginPath()
+        if (face.rowLine) { ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y) }
+        if (face.colLine) { ctx.moveTo(b.x, b.y); ctx.lineTo(c.x, c.y) }
+        ctx.stroke()
+      }
     }
 
     // 3D Overlay paths (Lagrange constraint circle, multivariable limit paths)
@@ -332,7 +365,7 @@ export function Surface3DCanvas({
       ctx.stroke()
       ctx.restore()
     }
-  }, [heightPalette, extent, surfaces, paths, stationary, azimuth, elevation, zoom, size, mode, theme])
+  }, [heightPalette, extent, mesh, orbiting, autoRotate, paths, stationary, azimuth, elevation, zoom, size, mode, theme])
 
   if (mode === 'contour') {
     return (
@@ -357,6 +390,7 @@ export function Surface3DCanvas({
           if (drag.current) return
           cancelAnimationFrame(inertiaFrame.current)
           setAutoRotate(false)
+          setOrbiting(false)
           e.currentTarget.setPointerCapture(e.pointerId)
           drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp, vx: 0, vy: 0 }
         }}
@@ -368,11 +402,12 @@ export function Surface3DCanvas({
           const velocity = (last: number, delta: number) => 0.35 * last + 0.65 * Math.max(-0.014, Math.min(0.014, delta / dt))
           drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp,
             vx: velocity(motion.vx, dx), vy: velocity(motion.vy, dy) }
+          setOrbiting(true)
           setAzimuth(a => a + dx)
           setElevation(a => clampElevation(a + dy))
         }}
         onPointerUp={release} onPointerCancel={release}
-        onLostPointerCapture={() => { drag.current = null }}
+        onLostPointerCapture={() => { if (drag.current) { drag.current = null; setOrbiting(false) } }}
       />
 
       {Number.isFinite(extent.minZ) && (
@@ -390,7 +425,7 @@ export function Surface3DCanvas({
         <button
           type="button"
           className="hud-btn"
-          onClick={() => { cancelAnimationFrame(inertiaFrame.current); setAutoRotate(v => !v) }}
+          onClick={() => { cancelAnimationFrame(inertiaFrame.current); setOrbiting(false); setAutoRotate(v => !v) }}
           title={autoRotate ? '暂停旋转' : '自动旋转'}
         >
           {autoRotate ? <Pause size={14} /> : <Play size={14} />}
@@ -401,6 +436,7 @@ export function Surface3DCanvas({
           onClick={() => {
             cancelAnimationFrame(inertiaFrame.current)
             setAutoRotate(false)
+            setOrbiting(false)
             setAzimuth(0.72)
             setElevation(0.52)
             setZoom(1)
