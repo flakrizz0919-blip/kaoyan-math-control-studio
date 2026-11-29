@@ -2,6 +2,9 @@
 
 本项目由 [flakrizz0919-blip](https://github.com/flakrizz0919-blip) 和 [dofening](https://github.com/dofening) 共同完成。
 
+- **在线体验（网页版 / 手机浏览器即开即用）**：https://flakrizz0919-blip.github.io/kaoyan-math-control-studio/
+- **安装包下载（Windows 单文件 EXE & Android APK）**：https://github.com/flakrizz0919-blip/kaoyan-math-control-studio/releases/latest
+
 React 19、Vite 与严格 TypeScript 驱动一个可离线分发的学科实验库。四科的 105 个条目包括 s → z 映射、零阶保持和朱利稳定判据实验。条目、变体、参数、预设和教学资料见[完整目录](./CATALOG.md)。
 
 - 「自由沙盒」可自定义函数、传递函数和 2–5 阶矩阵。函数可叠加数值导数和读取 Simpson 积分，传递函数可同步看时域、频域和稳定性，矩阵可查看消元结果和二维变换。
