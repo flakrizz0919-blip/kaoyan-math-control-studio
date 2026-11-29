@@ -1,4 +1,5 @@
 import type { CatalogItem, EvaluationOptions, Parameters, ParamDef } from '../types'
+import { DEFAULT_CURVE_DOMAIN } from './curveDomain'
 import { cartesianLab, planeCurveLab, surfaceLab } from './calculusLab'
 import { transformationLab, eigenLab, quadraticLab, systemLab } from './algebraLab'
 import { determinantLab } from './determinants'
@@ -40,7 +41,7 @@ export function evaluateItem(item: CatalogItem, overrides: Parameters = {}, opti
     (!Number.isInteger(options.gridSize) || options.gridSize < 2 || options.gridSize > 501)
   )
     throw new RangeError('Grid size must be 2–501')
-  const domain = options.domain ?? variant.domain ?? [-4, 4]
+  const domain = options.domain ?? variant.domain ?? DEFAULT_CURVE_DOMAIN
   if (!domain.every(Number.isFinite) || domain[0] >= domain[1])
     throw new RangeError('Expected an increasing finite domain')
   switch (item.plotKind) {

@@ -155,6 +155,10 @@ export interface ModelsByKind {
   nonlinearity: NonlinearModel
 }
 export type PlotKind = keyof ModelsByKind
+export interface DefaultView {
+  xRange?: Range
+  yRange?: Range
+}
 export interface Variant<K extends PlotKind> {
   /** Stable computation key. Labels and formulas may be localized independently. */
   model: ModelsByKind[K]
@@ -162,6 +166,7 @@ export interface Variant<K extends PlotKind> {
   formulaLatex: string
   /** Independent-variable range. For a polar curve this is theta in radians. */
   domain?: Range
+  defaultView?: DefaultView
 }
 export interface ItemConfig<K extends PlotKind> {
   variants: Variant<K>[]
@@ -189,7 +194,7 @@ export interface CatalogMetadata {
   examTips: string[]
   relatedIds?: string[]
   params: ParamDef[]
-  defaultView?: Record<string, unknown>
+  defaultView?: DefaultView
 }
 export type ItemFor<K extends PlotKind> = CatalogMetadata & { plotKind: K; config: ItemConfig<K> }
 /** Narrowing plotKind also narrows all selectable models and their configuration. */

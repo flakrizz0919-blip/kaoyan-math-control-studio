@@ -6,6 +6,7 @@ import { SUBJECT_SHORT } from '../visualizers/plotHelpers'
 import { KatexFormula } from './KatexFormula'
 import { RangeControl } from './RangeControl'
 import { StageViewport } from './StageViewport'
+import type { SwitchSubview } from '../useNavigationMotion'
 
 const STORAGE = 'kaoyan-studio-flashcards-v1'
 type Mastery = 'mastered' | 'review'
@@ -24,7 +25,9 @@ function loadProgress(): Record<string, Mastery> {
   return {}
 }
 
-function QuizPlot({ item, theme }: { item: CatalogItem; theme: Theme }) {
+type QuizMotion = { rapidNav: boolean; onSubViewSwitch: SwitchSubview }
+
+function QuizPlot({ item, theme, ...motion }: { item: CatalogItem; theme: Theme } & QuizMotion) {
   const [params, setParams] = useState(() => defaultParameters(item))
   const [parameter, setParameter] = useState(item.params[0]?.key ?? '')
   const param = item.params.find(p => p.key === parameter)
@@ -33,7 +36,7 @@ function QuizPlot({ item, theme }: { item: CatalogItem; theme: Theme }) {
   return (
     <>
       <div className="quiz-plot">
-        <StageViewport quiz item={item} variantIndex={0} view={view} params={params} theme={theme} onParamChange={change} />
+        <StageViewport quiz {...motion} item={item} variantIndex={0} view={view} params={params} theme={theme} onParamChange={change} />
       </div>
       {param && (
         <div className="quiz-parameter">
@@ -49,14 +52,14 @@ function QuizPlot({ item, theme }: { item: CatalogItem; theme: Theme }) {
   )
 }
 
-interface FlashcardQuizProps {
+interface FlashcardQuizProps extends QuizMotion {
   catalog: readonly CatalogItem[]
   favorites: ReadonlySet<string>
   subject: SubjectId
   theme: Theme
 }
 
-export function FlashcardQuiz({ catalog, favorites, subject, theme }: FlashcardQuizProps) {
+export function FlashcardQuiz({ catalog, favorites, subject, theme, rapidNav, onSubViewSwitch }: FlashcardQuizProps) {
   const [progress, setProgress] = useState(loadProgress)
   const [scope, setScope] = useState<Scope>('all')
   const [mode, setMode] = useState<QuizMode>('graph')
@@ -79,8 +82,9 @@ export function FlashcardQuiz({ catalog, favorites, subject, theme }: FlashcardQ
   }, [progress])
 
   function goTo(id: string) {
-    setCurrentId(id)
-    setRevealedId('')
+    const change = () => { setCurrentId(id); setRevealedId('') }
+    if (id !== item?.id) onSubViewSwitch(1, change)
+    else change()
   }
   function shuffle() {
     const next = [...deck]
@@ -132,7 +136,7 @@ export function FlashcardQuiz({ catalog, favorites, subject, theme }: FlashcardQ
             <button className="chip" onClick={() => goTo(deck[(Math.max(0, index) + 1) % deck.length].id)}>下一张</button>
           </div>
           <h2>{mode === 'graph' ? '从图形判断模型与性质' : '这条公式对应哪些考点？'}</h2>
-          {mode === 'graph' ? <QuizPlot key={item.id} item={item} theme={theme} /> : (
+          {mode === 'graph' ? <QuizPlot key={item.id} item={item} theme={theme} rapidNav={rapidNav} onSubViewSwitch={onSubViewSwitch} /> : (
             <div className="quiz-formula"><KatexFormula tex={item.formulaLatex} displayMode /></div>
           )}
           <button className="chip active quiz-reveal" type="button" aria-expanded={revealed}

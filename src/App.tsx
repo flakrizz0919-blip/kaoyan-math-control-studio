@@ -15,6 +15,7 @@ import {
 import type { Parameters, SubjectId } from './types'
 import { catalog, catalogById } from './data'
 import { createSearchIndex, defaultParameters, evaluateItem } from './engine'
+import { CURVE_SAMPLES } from './engine/curveDomain'
 import type { CatalogSort, SearchFilters } from './engine/searchFilter'
 import { SUBJECT_COLORS, SUBJECT_SHORT } from './ui/visualizers/plotHelpers'
 import { KatexFormula } from './ui/components/KatexFormula'
@@ -24,6 +25,8 @@ import { InspectorPanel, ParameterControls } from './ui/components/InspectorPane
 import { CommandPalette } from './ui/components/CommandPalette'
 import { SandboxLab } from './ui/components/SandboxLab'
 import { FlashcardQuiz } from './ui/components/FlashcardQuiz'
+import { useActiveIndicator } from './ui/useActiveIndicator'
+import { useNavigationMotion } from './ui/useNavigationMotion'
 
 declare global {
   interface Window {
@@ -36,6 +39,10 @@ const STORAGE_THEME = 'kaoyan-studio-theme-v1'
 
 type MobileTab = 'stage' | 'controls' | 'catalog' | 'notes'
 type Workspace = 'catalog' | 'sandbox' | 'quiz'
+const mobileTabs: MobileTab[] = ['stage', 'controls', 'catalog', 'notes']
+const workspaceTabs = [
+  ['catalog', '图谱', '图谱'], ['sandbox', '自由沙盒', '沙盒'], ['quiz', '闪卡自测', '自测'],
+] as const
 
 function loadFavorites(): Set<string> {
   try {
@@ -65,6 +72,8 @@ export default function App() {
 
   const [quickOpen, setQuickOpen] = useState(false)
   const [isMobile, setIsMobile] = useState(() => matchMedia('(max-width: 960px)').matches)
+  const { shellRef, rapidNav, navigate, finishPendingNavigation } = useNavigationMotion(workspace, isMobile)
+  const onSubViewSwitch = useCallback((direction: number, update: () => void) => navigate('subview', direction, update), [navigate])
   useEffect(() => {
     const media = matchMedia('(max-width: 960px)')
     const resize = () => { setIsMobile(media.matches); setQuickOpen(false) }
@@ -123,15 +132,21 @@ export default function App() {
   const selectItem = useCallback((id: string) => {
     const next = catalogById.get(id)
     if (!next) return
-    setQuickOpen(false)
-    setSelectedSweep(null)
-    setSelectedId(id)
-    setVariantIndex(0)
-    setParams(defaultParameters(next))
-    setAnimatingKey(null)
-    setMobileTab('stage')
-    setWorkspace('catalog')
-  }, [])
+    const select = () => {
+      setQuickOpen(false)
+      setSelectedSweep(null)
+      setSelectedId(id)
+      setVariantIndex(0)
+      setParams(defaultParameters(next))
+      setAnimatingKey(null)
+      setMobileTab('stage')
+      setWorkspace('catalog')
+    }
+    if (workspace !== 'catalog') navigate('workspace', 1, select)
+    else if (isMobile && mobileTab !== 'stage') navigate('mobile', -1, select)
+    else if (id !== item.id || variantIndex !== 0) navigate('experiment', catalog.indexOf(next) < catalog.indexOf(item) ? -1 : 1, select)
+    else select()
+  }, [workspace, isMobile, mobileTab, item, variantIndex, navigate])
 
   const toggleFavorite = useCallback((id: string) => {
     setFavorites((prev) => {
@@ -239,7 +254,10 @@ export default function App() {
     if (e.defaultPrevented || e.isComposing) return
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault()
-      if (!e.repeat) setPaletteOpen(open => !open)
+      if (!e.repeat) {
+        navigate('overlay')
+        setPaletteOpen(open => !open)
+      }
       return
     }
     if (e.key === 'Escape' && !paletteOpen) setQuickOpen(false)
@@ -258,25 +276,41 @@ export default function App() {
     }
   })
   useEffect(() => {
-    const keydown = (event: KeyboardEvent) => handleShortcut(event)
+    const keydown = (event: KeyboardEvent) => {
+      finishPendingNavigation()
+      handleShortcut(event)
+    }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [])
+  }, [finishPendingNavigation])
 
   // Compute interactive view safely
   const view = useMemo(() => {
     const safeVariant = Math.min(variantIndex, item.config.variants.length - 1)
-    return evaluateItem(item, params, { variant: safeVariant, samples: 181 })
+    const curve = item.plotKind === 'cartesian' || item.plotKind === 'parametric' || item.plotKind === 'polar'
+    return evaluateItem(item, params, { variant: safeVariant, samples: curve ? CURVE_SAMPLES : 181 })
   }, [item, params, variantIndex])
 
   const activeSubject = typeof filters.subject === 'string' ? filters.subject : undefined
+  const subjectNav = useActiveIndicator<HTMLElement>(activeSubject)
+  const workspaceNav = useActiveIndicator<HTMLElement>(workspace)
+  const mobileNav = useActiveIndicator<HTMLElement>(mobileTab)
   const activeVariant = item.config.variants[Math.min(variantIndex, item.config.variants.length - 1)]
   const isFav = favorites.has(item.id)
-  const openTab = (tab: MobileTab) => { setQuickOpen(false); setMobileTab(tab) }
+  const openTab = (tab: MobileTab) => {
+    if (tab === mobileTab) return
+    navigate('mobile', mobileTabs.indexOf(tab) < mobileTabs.indexOf(mobileTab) ? -1 : 1, () => {
+      setQuickOpen(false)
+      setMobileTab(tab)
+    })
+  }
   const switchWorkspace = (next: Workspace) => {
-    setAnimatingKey(null)
-    setQuickOpen(false)
-    setWorkspace(current => current === next ? 'catalog' : next)
+    if (next === workspace) return
+    navigate('workspace', 1, () => {
+      setAnimatingKey(null)
+      setQuickOpen(false)
+      setWorkspace(next)
+    })
   }
   const parameterControls = {
     item, params, animatingKey, onParamChange: handleParamChange,
@@ -296,7 +330,8 @@ export default function App() {
   }, [])
 
   return (
-    <div className="studio-shell" lang="zh-CN" data-subject={item.subject}>
+    <div ref={shellRef} className="studio-shell" lang="zh-CN" data-subject={item.subject} data-rapid-nav={rapidNav}
+      onClickCapture={finishPendingNavigation} onPointerDownCapture={finishPendingNavigation}>
       {/* Top Studio Header */}
       <header className="studio-header" data-workspace={workspace}>
         <button
@@ -318,11 +353,14 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="header-subjects" aria-label="学科快捷切换">
+        <nav ref={subjectNav} className="header-subjects" aria-label="学科快捷切换">
           <button
             type="button"
             className={`subject-tab ${!activeSubject ? 'active' : ''}`}
-            onClick={() => updateFilter({ subject: undefined, category: undefined })}
+            onClick={() => {
+              if (activeSubject) navigate('subject', -1)
+              updateFilter({ subject: undefined, category: undefined })
+            }}
           >
             全部 <span className="tab-count">{catalog.length}</span>
           </button>
@@ -335,10 +373,9 @@ export default function App() {
               onClick={() => {
                 const nextSub = activeSubject === sub ? undefined : sub
                 updateFilter({ subject: nextSub, category: undefined })
-                if (nextSub) {
-                  const first = catalog.find((c) => c.subject === nextSub)
-                  if (first && item.subject !== nextSub) selectItem(first.id)
-                }
+                const first = nextSub && catalog.find((c) => c.subject === nextSub)
+                if (first && item.subject !== nextSub) selectItem(first.id)
+                else navigate('subject')
               }}
             >
               <span className="subject-dot" />
@@ -349,22 +386,19 @@ export default function App() {
         </nav>
 
         <div className="header-actions">
-          <nav className="workspace-switch" aria-label="学习模式">
-            <button type="button" className="workspace-pill" aria-pressed={workspace === 'sandbox'}
-              onClick={() => switchWorkspace('sandbox')}>
-              <span className="desktop-workspace-label">{workspace === 'sandbox' ? '返回图谱' : '自由沙盒'}</span>
-              <span className="mobile-workspace-label">{workspace === 'sandbox' ? '图谱' : '沙盒'}</span>
-            </button>
-            <button type="button" className="workspace-pill" aria-pressed={workspace === 'quiz'}
-              onClick={() => switchWorkspace('quiz')}>
-              <span className="desktop-workspace-label">{workspace === 'quiz' ? '返回图谱' : '闪卡自测'}</span>
-              <span className="mobile-workspace-label">{workspace === 'quiz' ? '图谱' : '自测'}</span>
-            </button>
+          <nav ref={workspaceNav} className="workspace-switch" aria-label="学习模式">
+            {workspaceTabs.map(([id, label, short]) => (
+              <button key={id} type="button" className="workspace-pill" aria-pressed={workspace === id}
+                onClick={() => switchWorkspace(id)}>
+                <span className="desktop-workspace-label">{label}</span>
+                <span className="mobile-workspace-label">{short}</span>
+              </button>
+            ))}
           </nav>
           <button
             type="button"
             className="quick-search-trigger"
-            onClick={() => setPaletteOpen(true)}
+            onClick={() => { navigate('overlay'); setPaletteOpen(true) }}
             aria-label="快捷搜索" title="全局快捷搜索 (Ctrl+K)"
           >
             <Search size={14} />
@@ -394,11 +428,15 @@ export default function App() {
         </div>
       </header>
 
-      <ReactActivity mode={workspace === 'sandbox' ? 'visible' : 'hidden'}><SandboxLab theme={theme} /></ReactActivity>
-      <ReactActivity mode={workspace === 'quiz' ? 'visible' : 'hidden'}>
-        <FlashcardQuiz catalog={catalog} favorites={favorites} subject={activeSubject ?? item.subject} theme={theme} />
+      <div className="workspace-frame">
+      <ReactActivity mode={workspace === 'sandbox' ? 'visible' : 'hidden'}>
+        <SandboxLab theme={theme} onSubViewSwitch={onSubViewSwitch} />
       </ReactActivity>
-      {workspace === 'catalog' && <>
+      <ReactActivity mode={workspace === 'quiz' ? 'visible' : 'hidden'}>
+        <FlashcardQuiz catalog={catalog} favorites={favorites} subject={activeSubject ?? item.subject} theme={theme}
+          rapidNav={rapidNav} onSubViewSwitch={onSubViewSwitch} />
+      </ReactActivity>
+      <ReactActivity mode={workspace === 'catalog' ? 'visible' : 'hidden'}>
       <div
         className={`studio-body ${sidebarOpen ? '' : 'sidebar-collapsed'}`}
         data-mobile-tab={mobileTab}
@@ -422,7 +460,7 @@ export default function App() {
 
         <main className="stage-pane">
           {/* Experiment Hero Bar */}
-          <section className="stage-hero anim-enter" key={item.id}>
+          <section className="stage-hero">
             <div className="stage-hero-top">
               <div className="stage-title-block">
                 <div className="subject-caption">
@@ -430,7 +468,7 @@ export default function App() {
                   <span className="caption-divider">/</span>{item.category}
                 </div>
                 <div className="stage-title-row">
-                  <h1 className="stage-title">{item.name}</h1>
+                  <h1 className="stage-title" title={item.name}>{item.name}</h1>
                   <button
                     type="button"
                     className={`star-mini-btn ${isFav ? 'starred' : ''}`}
@@ -457,7 +495,9 @@ export default function App() {
                   <button key={v.model + idx} type="button"
                     className={`chip ${variantIndex === idx ? 'active' : ''}`}
                     aria-pressed={variantIndex === idx}
-                    onClick={() => setVariantIndex(idx)}>{v.label}</button>
+                    onClick={() => {
+                      if (idx !== variantIndex) navigate('experiment', idx < variantIndex ? -1 : 1, () => setVariantIndex(idx))
+                    }}>{v.label}</button>
                 ))}
               </div>
             )}
@@ -465,13 +505,14 @@ export default function App() {
 
           {/* Interactive Plot / Matrix / Control Viewport */}
           <StageViewport
-            key={item.id + ':' + variantIndex}
+            rapidNav={rapidNav}
+            onSubViewSwitch={onSubViewSwitch}
             compactPlayback={isMobile}
             selectedSweep={selectedSweep}
             onParamChange={handleParamChange}
             quickOpen={quickOpen}
             onToggleQuick={isMobile && mobileTab === 'stage' && (item.params.length || item.config.presets)
-              ? () => setQuickOpen(open => !open) : undefined}
+              ? () => { navigate('overlay'); setQuickOpen(open => !open) } : undefined}
             quickControls={quickOpen && <ParameterControls {...parameterControls} quick />}
             item={item}
             variantIndex={Math.min(variantIndex, item.config.variants.length - 1)}
@@ -504,7 +545,7 @@ export default function App() {
       </div>
 
       {/* Android Mobile Bottom Tab Bar */}
-      <nav className="mobile-bottom-nav" aria-label="移动端主导航">
+      <nav ref={mobileNav} className="mobile-bottom-nav" aria-label="移动端主导航">
         <button
           type="button"
           className={`mobile-nav-btn ${mobileTab === 'stage' ? 'active' : ''}`}
@@ -538,7 +579,8 @@ export default function App() {
           <span>考点笔记</span>
         </button>
       </nav>
-      </>}
+      </ReactActivity>
+      </div>
 
       <CommandPalette
         open={paletteOpen}

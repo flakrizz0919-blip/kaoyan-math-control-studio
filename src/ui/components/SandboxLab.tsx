@@ -6,6 +6,10 @@ import {
   transferViews, vandermonde,
 } from '../../engine'
 import { transformationLab } from '../../engine/algebraLab'
+import { viewportSampleCount } from '../../engine/curveDomain'
+import { useViewportSampling } from '../useViewportSampling'
+import { useActiveIndicator } from '../useActiveIndicator'
+import type { SwitchSubview } from '../useNavigationMotion'
 import { CartesianCanvas } from '../visualizers/CartesianCanvas'
 import { ControlVisualizer } from '../visualizers/ControlVisualizer'
 import { LinearAlgebraCanvas } from '../visualizers/LinearAlgebraCanvas'
@@ -33,26 +37,33 @@ function FunctionLab({ theme }: { theme: Theme }) {
   const [a, setA] = useState('0')
   const [b, setB] = useState('3.141592653589793')
   const [derivative, setDerivative] = useState(false)
+  const domain = useMemo<Range>(() => [numeric(xMin), numeric(xMax)], [xMin, xMax])
+  const plotKey = xMin + ':' + xMax
+  const { sampledDomain, onVisibleXRangeChange } = useViewportSampling(plotKey, domain, -120)
 
   const result = useMemo(() => {
     try {
-      const domain: Range = [numeric(xMin), numeric(xMax)]
       const width = domain[1] - domain[0]
       if (!(width > 0) || !Number.isFinite(width * 401)) throw new RangeError('请输入递增且可采样的有限绘图区间')
       const f = parseExpression(fText)
       const g = gText.trim() ? parseExpression(gText) : null
-      const series: Series[] = [{ label: 'f(x)', segments: sampleCartesian(f, domain, 401) }]
-      if (g) series.push({ label: 'g(x)', segments: sampleCartesian(g, domain, 401) })
+      const functions = [{ label: 'f(x)', evaluate: f }]
+      if (g) functions.push({ label: 'g(x)', evaluate: g })
       if (derivative) {
-        series.push({ label: 'f′(x)', segments: sampleCartesian(x => {
+        functions.push({ label: 'f′(x)', evaluate: (x: number) => {
           const h = Math.max(1, Math.abs(x)) * 1e-5
           const center = f(x)
           const left = (center - f(x - h)) / h
           const right = (f(x + h) - center) / h
           return Math.abs(left - right) <= 0.001 * (1 + Math.abs(left) + Math.abs(right))
             ? (left + right) / 2 : NaN
-        }, domain, 401) })
+        } })
       }
+      const sample = (range: Range): Series[] => {
+        const count = viewportSampleCount(range, domain, 401)
+        return functions.map(({ label, evaluate }) => ({ label, segments: sampleCartesian(evaluate, range, count) }))
+      }
+      const series = sample(domain)
       const points = series.flatMap(line => line.segments.flat())
       const lo = numeric(a), hi = numeric(b)
       let integral = '请输入有限积分端点'
@@ -68,11 +79,20 @@ function FunctionLab({ theme }: { theme: Theme }) {
         ...computeRobustBounds(visible, { clampY: Infinity }),
         minX: domain[0], maxX: domain[1],
       }
-      return { series, integral, noSamples: !points.length, bounds }
+      return { sample, series, integral, bounds }
     } catch (error) {
       return { error: (error as Error).message }
     }
-  }, [fText, gText, xMin, xMax, a, b, derivative])
+  }, [fText, gText, domain, a, b, derivative])
+  const series = useMemo(() => {
+    if (sampledDomain === domain || !result.sample) return result.series
+    const sampled = result.sample(sampledDomain)
+    // Keep an explicitly entered interval beyond the automatic ±120 limit reachable.
+    if (domain[0] < -120 || domain[1] > 120) {
+      sampled.forEach((line, i) => line.segments.push(...result.series[i].segments))
+    }
+    return sampled
+  }, [result, sampledDomain, domain])
 
   return (
     <div className="sandbox-layout">
@@ -100,11 +120,11 @@ function FunctionLab({ theme }: { theme: Theme }) {
           <p>sin, cos, tan, cot, sec, csc, asin, acos, atan, sinh, cosh, tanh, exp, ln, log, sqrt, cbrt, abs, sign, floor</p>
         </details>
       </section>
-      {'error' in result ? <p className="mode-panel lab-error" role="status">{result.error}</p> : (
+      {'error' in result ? <p className="mode-panel lab-error" role="status">{result.error}</p> : series && (
         <div className="mode-plot">
-          {result.noSamples ? <p className="mode-empty">区间内没有可绘制的实数值</p> : (
-            <CartesianCanvas series={result.series} fixedBounds={result.bounds} theme={theme} />
-          )}
+          {!series.some(s => s.segments.length) && <p className="mode-empty">区间内没有可绘制的实数值</p>}
+          <CartesianCanvas series={series} fixedBounds={result.bounds} viewKey={plotKey} theme={theme}
+            onVisibleXRangeChange={onVisibleXRangeChange} />
         </div>
       )}
     </div>
@@ -129,7 +149,9 @@ function coefficients(input: string) {
   return polyTrim(values)
 }
 
-function TransferLab({ theme }: { theme: Theme }) {
+type LabProps = { theme: Theme; onSubViewSwitch: SwitchSubview }
+
+function TransferLab({ theme, onSubViewSwitch }: LabProps) {
   const [input, setInput] = useState<{ num: string; den: string; delay: string }>(transferPresets[2])
   const [subView, setSubView] = useState<string>('step')
   const result = useMemo(() => {
@@ -166,6 +188,7 @@ function TransferLab({ theme }: { theme: Theme }) {
       return { error: (error as Error).message }
     }
   }, [input])
+  const tabRef = useActiveIndicator<HTMLDivElement>(result.view ? subView : undefined)
 
   return (
     <div className="sandbox-layout">
@@ -189,14 +212,18 @@ function TransferLab({ theme }: { theme: Theme }) {
       {'error' in result ? <p className="mode-panel lab-error" role="status">{result.error}</p> : (
         <div className="mode-plot">
           <div className="viewport-toolbar">
-            <div className="view-tabs">
+            <div ref={tabRef} className="view-tabs">
               {transferTabs.map(([id, label]) => (
                 <button key={id} type="button" className={'view-tab' + (subView === id ? ' active' : '')}
-                  aria-pressed={subView === id} onClick={() => setSubView(id)}>{label}</button>
+                  aria-pressed={subView === id} onClick={() => {
+                    if (id === subView) return
+                    onSubViewSwitch(transferTabs.findIndex(t => t[0] === id) < transferTabs.findIndex(t => t[0] === subView) ? -1 : 1,
+                      () => setSubView(id))
+                  }}>{label}</button>
               ))}
             </div>
           </div>
-          <div className="viewport-content" key={subView}><ControlVisualizer view={result.view} subView={subView} theme={theme} /></div>
+          <div className="viewport-content"><ControlVisualizer view={result.view} subView={subView} theme={theme} /></div>
         </div>
       )}
     </div>
@@ -288,7 +315,7 @@ function MatrixLab({ theme }: { theme: Theme }) {
   )
 }
 
-export function SandboxLab({ theme }: { theme: Theme }) {
+export function SandboxLab({ theme, onSubViewSwitch }: LabProps) {
   const [active, setActive] = useState<(typeof sandboxTabs)[number][0]>('function')
   return (
     <main className="study-mode sandbox-mode">
@@ -297,12 +324,16 @@ export function SandboxLab({ theme }: { theme: Theme }) {
         <nav className="lab-options" aria-label="沙盒实验">
           {sandboxTabs.map(([id, label]) => (
             <button type="button" className={active === id ? 'chip active' : 'chip'} key={id}
-              aria-pressed={active === id} onClick={() => setActive(id)}>{label}</button>
+              aria-pressed={active === id} onClick={() => {
+                if (active === id) return
+                onSubViewSwitch(sandboxTabs.findIndex(t => t[0] === id) < sandboxTabs.findIndex(t => t[0] === active) ? -1 : 1,
+                  () => setActive(id))
+              }}>{label}</button>
           ))}
         </nav>
       </header>
       <div hidden={active !== 'function'}><FunctionLab theme={theme} /></div>
-      <div hidden={active !== 'transfer'}><TransferLab theme={theme} /></div>
+      <div hidden={active !== 'transfer'}><TransferLab theme={theme} onSubViewSwitch={onSubViewSwitch} /></div>
       <div hidden={active !== 'matrix'}><MatrixLab theme={theme} /></div>
     </main>
   )

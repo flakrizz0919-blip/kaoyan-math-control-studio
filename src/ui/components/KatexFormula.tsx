@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import katex from 'katex'
 
 interface KatexFormulaProps {
@@ -9,7 +9,7 @@ interface KatexFormulaProps {
 
 const renderCache = new Map<string, string>()
 
-export function KatexFormula({ tex, displayMode = false, className }: KatexFormulaProps) {
+export const KatexFormula = memo(function KatexFormula({ tex, displayMode = false, className }: KatexFormulaProps) {
   const html = useMemo(() => {
     const key = `${displayMode ? 'D' : 'I'}:${tex}`
     const cached = renderCache.get(key)
@@ -34,4 +34,4 @@ export function KatexFormula({ tex, displayMode = false, className }: KatexFormu
       dangerouslySetInnerHTML={{ __html: html }}
     />
   )
-}
+})

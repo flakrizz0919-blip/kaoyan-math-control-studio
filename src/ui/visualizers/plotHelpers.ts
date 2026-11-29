@@ -188,6 +188,40 @@ export function createPlotTransform(
   }
 }
 
+/** Canvas paths use float coordinates internally. Keep far-offscreen ordinates
+ * bounded, interpolating the crossing so the visible part of a steep line is exact. */
+export function traceCurve(
+  ctx: CanvasRenderingContext2D, tf: PlotTransform, bounds: ViewportBounds, points: Point[], count: number,
+) {
+  const margin = 64 * (bounds.maxY - bounds.minY)
+  const low = bounds.minY - margin, high = bounds.maxY + margin
+  const bounded = (y: number) => Math.max(low, Math.min(high, y))
+  let previous = points[0]
+  let y = bounded(previous.y)
+  let px = tf.toPxX(previous.x), py = tf.toPxY(y)
+  ctx.moveTo(px, py)
+  for (let i = 1; i < count; i++) {
+    const point = points[i]
+    const nextY = bounded(point.y)
+    if (nextY !== y && (previous.y !== y || point.y !== nextY)) {
+      const scale = Math.max(1, Math.abs(point.y), Math.abs(previous.y))
+      const difference = point.y / scale - previous.y / scale
+      const crossing = (edge: number) => {
+        const t = (edge / scale - previous.y / scale) / difference
+        ctx.lineTo(tf.toPxX(previous.x + (point.x - previous.x) * t), tf.toPxY(edge))
+      }
+      if (previous.y !== y) crossing(y)
+      if (point.y !== nextY) crossing(nextY)
+    }
+    px = tf.toPxX(point.x)
+    py = tf.toPxY(nextY)
+    ctx.lineTo(px, py)
+    previous = point
+    y = nextY
+  }
+  return { x: px, y: py }
+}
+
 export function drawGridAndAxes(
   ctx: CanvasRenderingContext2D,
   bounds: ViewportBounds,

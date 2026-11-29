@@ -109,6 +109,7 @@ function paramCases(item: CatalogItem): Parameters[] {
 }
 it('indexes all four subjects, plot families and unique stable identifiers', () => {
   expect(catalog).toHaveLength(105)
+  expect(catalog.reduce((sum, item) => sum + item.config.variants.length, 0)).toBe(155)
   expect(catalogById.size).toBe(catalog.length)
   expect(new Set(catalog.map((i) => i.plotKind)).size).toBe(20)
   const minima = [30, 15, 20, 12]

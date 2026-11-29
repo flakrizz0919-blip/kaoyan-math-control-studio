@@ -1,7 +1,11 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Pause, Play, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
 import type { CatalogItem, Parameters } from '../../types'
-import type { ComputedView } from '../../engine/evaluateItem'
+import { evaluateItem, type ComputedView } from '../../engine/evaluateItem'
+import { cartesianDomainMin, DEFAULT_CURVE_DOMAIN, viewportSampleCount } from '../../engine/curveDomain'
+import { useActiveIndicator } from '../useActiveIndicator'
+import { useViewportSampling } from '../useViewportSampling'
+import type { SwitchSubview } from '../useNavigationMotion'
 import { simulateLti } from '../../engine/timeResponse'
 import { CartesianCanvas } from '../visualizers/CartesianCanvas'
 import { Surface3DCanvas } from '../visualizers/Surface3DCanvas'
@@ -17,6 +21,8 @@ const CURVE_READOUTS: Record<string, string> = {
 }
 
 interface StageViewportProps {
+  rapidNav?: boolean
+  onSubViewSwitch: SwitchSubview
   selectedSweep?: string | null
   onParamChange: (key: string, value: number) => void
   quickOpen?: boolean
@@ -83,6 +89,8 @@ function defaultTabForView(view: ComputedView): string {
 export function StageViewport({
   item,
   variantIndex,
+  rapidNav = false,
+  onSubViewSwitch,
   selectedSweep,
   quickOpen = false,
   onToggleQuick,
@@ -101,11 +109,31 @@ export function StageViewport({
   onResetParams,
 }: StageViewportProps) {
   const tabs = tabsForView(view).filter(tab => !quiz || tab.id !== 'analysis')
-  const [subView, setSubView] = useState<string>(() => quiz && defaultTabForView(view) === 'analysis'
-    ? 'step' : defaultTabForView(view))
+  const plotKey = item.id + ':' + variantIndex
+  const firstTab = defaultTabForView(view)
+  const defaultTab = quiz && firstTab === 'analysis' ? 'step' : firstTab
+  const [selection, setSelection] = useState({ plotKey, tab: defaultTab })
+  if (selection.plotKey !== plotKey) setSelection({ plotKey, tab: defaultTab })
+  const subView = selection.plotKey === plotKey ? selection.tab : defaultTab
+  const tabRef = useActiveIndicator<HTMLDivElement>(plotKey + ':' + subView)
 
-  const initialView = useRef(view)
-  const animateKey = initialView.current === view ? `${item.id}:${variantIndex}` : undefined
+  // A burst stays fully drawn after its 260 ms timer expires.
+  const entryKey = plotKey + ':' + subView
+  const [entry, setEntry] = useState({ key: entryKey, skip: rapidNav })
+  if (entry.key !== entryKey || (rapidNav && !entry.skip)) setEntry({ key: entryKey, skip: rapidNav })
+  const animateKey = rapidNav || entry.skip ? undefined : entryKey
+
+  const variant = item.config.variants[variantIndex]
+  const initialDomain = variant.domain ?? DEFAULT_CURVE_DOMAIN
+  const samplingMin = item.plotKind === 'cartesian' ? cartesianDomainMin(item.config.variants[variantIndex].model) : undefined
+  const { sampledDomain, onVisibleXRangeChange } = useViewportSampling(plotKey, initialDomain, samplingMin)
+  const visibleSeries = useMemo(() => {
+    if (view.kind !== 'curves' || sampledDomain === initialDomain) return
+    const sampled = evaluateItem(item, params, {
+      variant: variantIndex, domain: sampledDomain, samples: viewportSampleCount(sampledDomain, initialDomain),
+    })
+    return sampled.kind === 'curves' ? sampled.series : undefined
+  }, [view, item, params, variantIndex, initialDomain, sampledDomain])
   const animatableParams = item.params.filter((p) => p.animatable !== false)
   const activeAnimParam =
     animatableParams.find((p) => p.key === (animatingKey ?? selectedSweep)) ?? animatableParams[0] ?? null
@@ -136,7 +164,12 @@ export function StageViewport({
         return (
           <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
             <CartesianCanvas
-              series={view.series}
+              series={visibleSeries ?? view.series}
+              framingSeries={view.series}
+              viewKey={plotKey}
+              initialXRange={variant.defaultView?.xRange ?? item.defaultView?.xRange ?? (item.plotKind === 'cartesian' ? initialDomain : undefined)}
+              initialYRange={variant.defaultView?.yRange ?? item.defaultView?.yRange}
+              onVisibleXRangeChange={onVisibleXRangeChange}
               xLabel="x"
               yLabel="y"
               aspectEqual={item.plotKind === 'polar' || item.plotKind === 'parametric'}
@@ -224,14 +257,18 @@ export function StageViewport({
     <div className={quiz ? 'viewport-card quiz-viewport' : 'viewport-card'}>
       {tabs.length > 0 && (
         <div className="viewport-toolbar">
-          <div className="view-tabs">
+          <div className="view-tabs" ref={tabRef}>
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 className={`view-tab ${subView === tab.id ? 'active' : ''}`}
                 aria-pressed={subView === tab.id}
-                onClick={() => setSubView(tab.id)}
+                onClick={() => {
+                  if (tab.id === subView) return
+                  onSubViewSwitch(tabs.indexOf(tab) < tabs.findIndex(t => t.id === subView) ? -1 : 1,
+                    () => setSelection({ plotKey, tab: tab.id }))
+                }}
               >
                 {tab.label}
               </button>
@@ -240,7 +277,9 @@ export function StageViewport({
         </div>
       )}
 
-      <div className="viewport-content" key={subView}>{renderContent()}</div>
+      <div className="viewport-content">
+        <Fragment key={view.kind === 'curves' ? 'curves' : plotKey}>{renderContent()}</Fragment>
+      </div>
 
       {quickOpen && onToggleQuick && (
         <div className="quick-sheet-slot">

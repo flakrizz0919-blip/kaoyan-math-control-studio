@@ -1,5 +1,6 @@
 import type {
   CatalogMetadata,
+  DefaultView,
   ExamFrequency,
   ItemConfig,
   ItemFor,
@@ -29,8 +30,9 @@ export function variant<const M extends ModelsByKind[PlotKind]>(
   label: string,
   formulaLatex: string,
   domain?: Range,
+  defaultView?: DefaultView,
 ) {
-  return { model, label, formulaLatex, domain }
+  return { model, label, formulaLatex, domain, defaultView }
 }
 type Extras<K extends PlotKind> = Partial<
   Pick<
