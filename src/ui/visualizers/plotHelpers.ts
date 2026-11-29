@@ -394,9 +394,9 @@ export function drawArrow(
   ctx.restore()
 }
 
-export function formatComplex(z: Complex, precision = 2): string {
-  const re = Math.abs(z.re) < 1e-9 ? 0 : Number(z.re.toFixed(precision))
-  const im = Math.abs(z.im) < 1e-9 ? 0 : Number(z.im.toFixed(precision))
+export function formatComplex(z: Complex, precision = 2, significant = false): string {
+  const format = (n: number) => significant ? Number(n.toPrecision(precision)) : Math.abs(n) < 1e-9 ? 0 : Number(n.toFixed(precision))
+  const re = format(z.re), im = format(z.im)
   if (im === 0) return `${re}`
   const sign = im >= 0 ? '+' : '−'
   return `${re} ${sign} j${Math.abs(im)}`

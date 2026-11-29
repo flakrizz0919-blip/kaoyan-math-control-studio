@@ -1,0 +1,17 @@
+.sandbox-state-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(55px, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.sandbox-matrix-field { display: grid; gap: 8px; min-width: 0; }
+.sandbox-locus-gain { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sandbox-locus-gain input { flex: 1 1 6rem; min-width: 0; }
+.sandbox-control-subtabs { margin-bottom: 12px; }
+.sandbox-mode .lab-results { grid-template-columns: minmax(0, 1fr); }
+.sandbox-mode .lab-matrix-results { min-width: 0; }
+.sandbox-mode .lab-eigen p { overflow-wrap: anywhere; }
+.sandbox-characteristic { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+@media (max-width: 760px) {
+  .sandbox-mode .lab-matrix-results .matrix-cell { min-width: 26px; font-size: 11px; padding: 4px 2px; }
+}

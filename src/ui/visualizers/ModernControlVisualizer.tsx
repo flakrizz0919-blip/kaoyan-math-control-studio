@@ -85,7 +85,7 @@ function PhasePortraitCanvas({ view, theme, animateKey }: { view: PhaseView; the
       flow={view.trajectories} xLabel="x₁" yLabel="x₂" animateKey={animateKey} theme={theme}
       showSeriesLegend={false} annotations={<>
         <span className="legend-item">{EQUILIBRIUM_LABELS[view.type] ?? '平衡点'}</span>
-        <span className="legend-item">λ₁ = {formatComplex(view.eigen.values[0])} · λ₂ = {formatComplex(view.eigen.values[1])}</span>
+        <span className="legend-item">λ₁ = {formatComplex(view.eigen.values[0], 4, true)} · λ₂ = {formatComplex(view.eigen.values[1], 4, true)}</span>
       </>} />
   )
 }

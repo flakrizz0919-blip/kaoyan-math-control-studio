@@ -35,7 +35,7 @@ const stateSystem = (p: Parameters): StateSpace => ({
   C: [p.c1, p.c2],
   D: 0,
 })
-export function phaseLab(p: Parameters, n: number) {
+export function phaseLab(p: Parameters, n: number, end = 4) {
   const A = stateMatrix(p)
   return {
     kind: 'phase' as const,
@@ -50,7 +50,7 @@ export function phaseLab(p: Parameters, n: number) {
         { x: 0, y: -1 },
         { x: -1, y: 1 },
       ],
-      4,
+      end,
       n,
     ),
   }

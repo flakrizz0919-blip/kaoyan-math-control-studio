@@ -33,6 +33,7 @@ function match(previous: Complex[], next: Complex[]) {
       for (let k = 1; k <= n; k++)
         if (!used[k]) {
           const cost = cabs(csub(previous[row - 1], next[k - 1])) ** 2 - u[row] - v[k]
+          if (!Number.isFinite(cost)) throw new RangeError('根轨迹的数值范围过大')
           if (cost < min[k]) {
             min[k] = cost
             way[k] = j

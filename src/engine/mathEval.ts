@@ -151,27 +151,30 @@ export function parametricSurface(
   }
 }
 /** Marching squares, with a bilinear asymptotic decider for ambiguous saddle cells. */
-export function contourGrid(surface: Surface, level: number): Point[][] {
+type ContourCrossing = (a: Point3, b: Point3, candidate: Point) => Point | null
+export function contourGrid(surface: Surface, level: number, verifyCrossing?: ContourCrossing): Point[][] {
   const segments: Point[][] = []
+  const connect = (a: Point | null, b: Point | null) => { if (a && b) segments.push([a, b]) }
   const rows = surface.rows
   for (let j = 1; j < rows.length; j++)
     for (let i = 1; i < rows[j].length; i++) {
       const corners = [rows[j - 1][i - 1], rows[j - 1][i], rows[j][i], rows[j][i - 1]]
       if (corners.some((p) => !p)) continue
       const p = corners as Point3[],
-        hits: Point[] = []
+        hits: (Point | null)[] = []
       for (let k = 0; k < 4; k++) {
         const a = p[k],
           b = p[(k + 1) % 4]
         if (a.z >= level === b.z >= level) continue
         const t = (level - a.z) / (b.z - a.z)
-        hits.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) })
+        const candidate = { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) }
+        hits.push(verifyCrossing ? verifyCrossing(a, b, candidate) : candidate)
       }
-      if (hits.length === 2) segments.push(hits)
+      if (hits.length === 2) connect(hits[0], hits[1])
       if (hits.length === 4) {
         const det = (p[0].z - level) * (p[2].z - level) - (p[1].z - level) * (p[3].z - level)
-        if (det >= 0) segments.push([hits[0], hits[1]], [hits[2], hits[3]])
-        else segments.push([hits[0], hits[3]], [hits[1], hits[2]])
+        if (det >= 0) { connect(hits[0], hits[1]); connect(hits[2], hits[3]) }
+        else { connect(hits[0], hits[3]); connect(hits[1], hits[2]) }
       }
     }
   return segments
@@ -182,8 +185,9 @@ export function implicitContour(
   ys: Range,
   level = 0,
   size = 81,
+  verifyCrossing?: ContourCrossing,
 ) {
-  return contourGrid(surfaceGrid(f, xs, ys, size), level)
+  return contourGrid(surfaceGrid(f, xs, ys, size), level, verifyCrossing)
 }
 export function project3D(
   p: Point3,

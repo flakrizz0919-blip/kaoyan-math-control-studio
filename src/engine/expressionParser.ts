@@ -1,93 +1,110 @@
-type Expression = (x: number) => number
+import { canonicalVariable, parseSyntax, unaryFunctions, type MathNode } from './mathSyntax'
 
-const functions: Record<string, (value: number) => number> = {
-  sin: Math.sin, cos: Math.cos, tan: Math.tan,
-  cot: x => 1 / Math.tan(x), sec: x => 1 / Math.cos(x), csc: x => 1 / Math.sin(x),
-  asin: Math.asin, acos: Math.acos, atan: Math.atan,
-  sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
-  exp: Math.exp, ln: Math.log, log: Math.log10, sqrt: Math.sqrt, cbrt: Math.cbrt,
-  abs: Math.abs, sign: Math.sign, floor: Math.floor,
+export { parseTransferText } from './transferParser'
+export { mathExpressionToTex } from './expressionTex'
+
+// Recover small odd-denominator rationals only when they round to exactly the supplied
+// exponent. Irrational exponents and even roots retain JavaScript's real-domain NaN.
+function realPower(base: number, exponent: number) {
+  if (!(base < 0) || Number.isInteger(exponent) || !Number.isFinite(exponent)) return base ** exponent
+  const target = Math.abs(exponent)
+  let remainder = target
+  let prevP = 0, p = 1, prevQ = 1, q = 0
+  for (let i = 0; i < 24; i++) {
+    const whole = Math.floor(remainder)
+    const numerator = whole * p + prevP, denominator = whole * q + prevQ
+    if (denominator > 10001 || !Number.isSafeInteger(numerator)) break
+    if (numerator / denominator === target) {
+      if (denominator % 2 === 0) break
+      return (numerator % 2 ? -1 : 1) * ((-base) ** exponent)
+    }
+    if (whole === remainder) break
+    remainder = 1 / (remainder - whole)
+    prevP = p; p = numerator
+    prevQ = q; q = denominator
+  }
+  return NaN
 }
-const names = new RegExp('^(?:' + [...Object.keys(functions), 'pi', 'e', 'x']
-  .sort((a, b) => b.length - a.length).join('|') + ')')
-const number = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/
 
-/** A bounded expression grammar with conventional unary signs and right-associative powers. */
-export function parseExpression(input: string): Expression {
-  if (input.length > 512) throw new RangeError('表达式最长为 512 个字符')
-  const source = input.toLowerCase().replaceAll('π', 'pi').replaceAll('−', '-').replaceAll('×', '*').replaceAll('÷', '/')
-  let offset = 0
+const operations: Record<string, (a: number, b: number) => number> = {
+  '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b,
+  '/': (a, b) => a / b, '^': realPower,
+  '<': (a, b) => Number(a < b), '<=': (a, b) => Number(a <= b),
+  '>': (a, b) => Number(a > b), '>=': (a, b) => Number(a >= b),
+  '==': (a, b) => Number(a === b), '!=': (a, b) => Number(a !== b),
+}
 
-  function fail(message: string): never {
-    throw new SyntaxError(message + '（位置 ' + (offset + 1) + '）')
-  }
-  function peek() {
-    while (offset < source.length && /\s/.test(source[offset])) offset++
-    return source[offset] ?? ''
-  }
-  function consume(token: string) {
-    if (peek() !== token) return false
-    offset++
-    return true
-  }
-  function group(): Expression {
-    const expr = sum()
-    if (!consume(')')) fail('缺少右括号')
-    return expr
-  }
-  function atom(): Expression {
-    const start = peek()
-    if (consume('(')) return group()
-    const literal = number.exec(source.slice(offset))?.[0]
-    if (literal) {
-      const value = Number(literal)
-      if (!Number.isFinite(value)) fail('数值过大')
-      offset += literal.length
-      return () => value
-    }
-    const name = names.exec(source.slice(offset))?.[0]
-    if (!name) return fail(start ? '无法识别的符号' : '缺少数值或函数')
-    offset += name.length
-    if (name === 'x') return x => x
-    if (name === 'pi') return () => Math.PI
-    if (name === 'e') return () => Math.E
-    if (!consume('(')) fail('函数需要括号')
-    const argument = group()
-    return x => functions[name](argument(x))
-  }
-  function unary(): Expression {
-    if (consume('+')) return unary()
-    if (consume('-')) {
-      const right = unary()
-      return x => -right(x)
-    }
-    const base = atom()
-    if (!consume('^')) return base
-    const exponent = unary()
-    return x => base(x) ** exponent(x)
-  }
-  function product(): Expression {
-    let expr = unary()
-    for (let next = peek(); next && /[*/(a-z]/.test(next); next = peek()) {
-      if (next === '*' || next === '/') offset++
-      const left = expr
-      const right = unary()
-      expr = next === '/' ? x => left(x) / right(x) : x => left(x) * right(x)
-    }
-    return expr
-  }
-  function sum(): Expression {
-    let expr = product()
-    for (let next = peek(); next === '+' || next === '-'; next = peek()) {
-      offset++
-      const left = expr
-      const right = product()
-      expr = next === '+' ? x => left(x) + right(x) : x => left(x) - right(x)
-    }
-    return expr
-  }
+type Reader<T> = (env: T) => number
 
-  const expression = sum()
-  if (peek()) fail('多余的符号')
-  return expression
+function compile<T>(node: MathNode, variable: (name: string) => Reader<T>): Reader<T> {
+  switch (node.kind) {
+    case 'number': return () => node.value
+    case 'variable': return variable(node.name)
+    case 'negative': {
+      const arg = compile(node.arg, variable)
+      return env => -arg(env)
+    }
+    case 'binary': {
+      const left = compile(node.left, variable), right = compile(node.right, variable)
+      const op = operations[node.op]
+      return env => op(left(env), right(env))
+    }
+    case 'call': {
+      const [arg, second, third] = node.args.map(n => compile(n, variable))
+      if (node.name === 'piecewise') return env => arg(env) ? second(env) : third(env)
+      if (node.name === 'min') return env => Math.min(arg(env), second(env))
+      if (node.name === 'max') return env => Math.max(arg(env), second(env))
+      const fn = unaryFunctions[node.name]
+      return env => fn(arg(env))
+    }
+  }
+}
+
+export function parseMathExpression(input: string, variables: readonly string[]): Reader<Record<string, number>> {
+  const names = variables.map(canonicalVariable)
+  return compile(parseSyntax(input, names), name => {
+    const key = variables[names.indexOf(name)]
+    return env => env[key]
+  })
+}
+
+/** Hot sampling paths avoid constructing a variable dictionary at each point. */
+export function parseExpression(input: string): (x: number) => number {
+  return compile<number>(parseSyntax(input, ['x']), () => x => x)
+}
+
+function compile2D(tree: MathNode): (x: number, y: number) => number {
+  const read = compile<readonly number[]>(tree, name => name === 'x' ? v => v[0] : v => v[1])
+  const values = [0, 0]
+  return (x, y) => {
+    values[0] = x; values[1] = y
+    return read(values)
+  }
+}
+
+export function parseExpression2D(input: string) {
+  return compile2D(parseSyntax(input, ['x', 'y']))
+}
+
+export function parseExpression3D(input: string): (x: number, y: number, z: number) => number {
+  const variables = ['x', 'y', 'z', 'yp']
+  const read = compile<readonly number[]>(parseSyntax(input, variables), name => {
+    const index = name === 'yp' ? 2 : variables.indexOf(name)
+    return v => v[index]
+  })
+  const values = [0, 0, 0]
+  return (x, y, z) => {
+    values[0] = x; values[1] = y; values[2] = z
+    return read(values)
+  }
+}
+
+export function parseConstant(input: string): number {
+  const value = parseMathExpression(input, [])({})
+  if (!Number.isFinite(value)) throw new RangeError('请输入有限的实数常量')
+  return value
+}
+
+export function parseImplicitExpression(input: string) {
+  return compile2D(parseSyntax(input, ['x', 'y'], true))
 }

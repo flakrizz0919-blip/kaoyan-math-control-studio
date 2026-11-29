@@ -10,10 +10,12 @@ interface MatrixCardProps {
   onSelectRow?: (row: number) => void
   cellFrame?: (row: number, column: number) => string
   precision?: number
+  significant?: boolean
 }
 
-export function formatNum(v: number, precision = 3): string {
+export function formatNum(v: number, precision = 3, significant = false): string {
   if (!Number.isFinite(v)) return '∞'
+  if (significant) return String(Number(v.toPrecision(precision)))
   if (Math.abs(v) < 1e-10) return '0'
   if (Number.isInteger(v) && Math.abs(v) < 1e7) return String(v)
   if (Math.abs(v) >= 1e5 || Math.abs(v) < 1e-3) return v.toExponential(2)
@@ -28,6 +30,7 @@ export function MatrixCard({
   highlightRow,
   highlightCol,
   precision = 3,
+  significant = false,
   onSelectRow,
   cellFrame,
 }: MatrixCardProps) {
@@ -48,10 +51,10 @@ export function MatrixCard({
       >
         {matrix.map((row, i) => {
           const cells = row.map((val, j) => {
-            const sign = Math.abs(val) < 1e-10 ? 'zero' : val > 0 ? 'pos' : 'neg'
+            const sign = (significant ? val === 0 : Math.abs(val) < 1e-10) ? 'zero' : val > 0 ? 'pos' : 'neg'
             return (
               <span key={j} className={`matrix-cell ${sign} ${cellFrame?.(i, j) ?? ''} ${highlightCol === j ? 'highlight' : ''}`}
-                title={`(${i + 1}, ${j + 1}) = ${val}`}>{formatNum(val, precision)}</span>
+                title={`(${i + 1}, ${j + 1}) = ${val}`}>{formatNum(val, precision, significant)}</span>
             )
           })
           return onSelectRow ? (
