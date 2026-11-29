@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+coverage/
+*.tsbuildinfo
+android/local.properties
+.android-jdk/
+android/app/build/
+android/.gradle/
+android/build/

@@ -1,0 +1,7 @@
+export * from './evaluateItem'
+export * from './mathEval'
+export * from './linearAlgebra'
+export * from './controlEngine'
+export * from './searchFilter'
+export { taylorCoefficients } from './calculusLab'
+export * from './expressionParser'

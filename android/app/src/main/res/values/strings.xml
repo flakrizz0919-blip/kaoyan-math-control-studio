@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">考研数二自控互动图谱</string>
+    <string name="title_activity_main">考研数二自控互动图谱</string>
+    <string name="package_name">com.kaoyan.mathcontrol</string>
+    <string name="custom_url_scheme">com.kaoyan.mathcontrol</string>
+</resources>

@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "考研数二自控互动图谱",
+  "short_name": "数二自控",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#060b12",
+  "theme_color": "#0c1621",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
